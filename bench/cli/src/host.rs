@@ -80,12 +80,20 @@ impl Probe {
             .fold(None, |hottest: Option<f64>, t| {
                 Some(hottest.map_or(t, |h| h.max(t)))
             });
-        let energy_uj =
-            number(&self.root.join("class/powercap/intel-rapl:0/energy_uj")).or_else(|| {
+        let energy_uj = number(&self.root.join("class/powercap/intel-rapl:0/energy_uj"))
+            .or_else(|| {
                 number(
                     &self
                         .root
                         .join("class/powercap/intel-rapl/intel-rapl:0/energy_uj"),
+                )
+            })
+            .or_else(|| number(&self.root.join("class/powercap/intel-rapl-0/energy_uj")))
+            .or_else(|| {
+                number(
+                    &self
+                        .root
+                        .join("class/powercap/intel-rapl/intel-rapl-0/energy_uj"),
                 )
             });
 
@@ -436,18 +444,29 @@ mod tests {
     #[test]
     fn rapl_energy_uj_is_read_and_correlated_from_both_sysfs_layouts() {
         use airbug_bench::{Availability, Observation, Run};
+        // Windows forbids `:` in directory names; Linux sysfs uses `intel-rapl:0`, while portable
+        // fixtures on Windows fall back to `intel-rapl-0`.
+        let rapl_dir = if cfg!(windows) {
+            "intel-rapl-0"
+        } else {
+            "intel-rapl:0"
+        };
         let dir = tempfile::tempdir().unwrap();
         let sys = dir.path();
-        write(sys, "class/powercap/intel-rapl:0/energy_uj", "1000000\n");
+        write(
+            sys,
+            &format!("class/powercap/{rapl_dir}/energy_uj"),
+            "1000000\n",
+        );
         let mut probe = Probe::at(sys);
         probe.observe(0);
         assert_eq!(probe.samples()[0].energy_uj, Some(1_000_000));
 
-        // Nested layout (`class/powercap/intel-rapl/intel-rapl:0/energy_uj`) when direct symlink is absent.
+        // Nested layout (`class/powercap/intel-rapl/<rapl_dir>/energy_uj`) when direct symlink is absent.
         let dir_nested = tempfile::tempdir().unwrap();
         write(
             dir_nested.path(),
-            "class/powercap/intel-rapl/intel-rapl:0/energy_uj",
+            &format!("class/powercap/intel-rapl/{rapl_dir}/energy_uj"),
             "2500000\n",
         );
         let mut probe_nested = Probe::at(dir_nested.path());
@@ -461,7 +480,7 @@ mod tests {
         {
             write(
                 sys,
-                "class/powercap/intel-rapl:0/energy_uj",
+                &format!("class/powercap/{rapl_dir}/energy_uj"),
                 &uj.to_string(),
             );
             probe.observe(i as u32 + 1);
