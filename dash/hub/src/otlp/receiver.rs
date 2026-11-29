@@ -936,6 +936,16 @@ fn run_builtin_http(listener: TcpListener, app: Arc<HubApp>, stop: Arc<AtomicBoo
                 );
                 return;
             }
+            if req.length_required {
+                let _ = http::respond_err(
+                    &mut stream,
+                    "411 Length Required",
+                    &HubError::msg(
+                        "send the body with Content-Length; chunked bodies are not supported",
+                    ),
+                );
+                return;
+            }
             if req.body_too_large {
                 let _ = http::respond_err(
                     &mut stream,

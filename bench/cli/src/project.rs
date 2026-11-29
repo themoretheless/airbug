@@ -250,7 +250,7 @@ mod example {
         let _ = fs::remove_file(&example);
         return Err(error("manifest changed during init"));
     }
-    if let Err(e) = fs::write(&manifest, doc.to_string()) {
+    if let Err(e) = replace_file(&manifest, doc.to_string().as_bytes()) {
         let _ = fs::remove_file(example);
         return Err(e.into());
     }
@@ -413,4 +413,19 @@ pub fn baselines(store: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Replace `path` atomically: a crash leaves either the old or the new file, never a truncated one.
+fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("toml.airbug-tmp.{}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }

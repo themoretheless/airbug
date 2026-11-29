@@ -74,6 +74,13 @@ fn handle(stream: &mut TcpStream, app: &HubApp) -> std::io::Result<()> {
             &HubError::msg("non-local Host header rejected"),
         );
     }
+    if req.length_required {
+        return http::respond_err(
+            stream,
+            "411 Length Required",
+            &HubError::msg("send the body with Content-Length; chunked bodies are not supported"),
+        );
+    }
     if req.body_too_large {
         return http::respond_err(
             stream,
@@ -379,7 +386,16 @@ fn handle_api(
                 Err(e) => http::respond_err(stream, "404 Not Found", &e),
             }
         }
-        ("POST", p) if p.starts_with("/resources/") => handle_resource_action(stream, app, p),
+        ("POST", p) if p.starts_with("/resources/") => {
+            if !req.same_origin_json() {
+                return http::respond_err(
+                    stream,
+                    "403 Forbidden",
+                    &HubError::msg("send JSON (Content-Type: application/json) from the hub page"),
+                );
+            }
+            handle_resource_action(stream, app, p)
+        }
         ("POST", "/sessions") => handle_session_ingest(stream, app, req),
         ("GET", "/releases") => http::respond_json(
             stream,
@@ -628,6 +644,17 @@ fn serve_file(stream: &mut TcpStream, path: &Path) -> std::io::Result<()> {
     }
     let bytes = std::fs::read(path)?;
     http::respond_bytes(stream, "200 OK", http::mime_for_path(path), &bytes)
+}
+
+fn serve_file_sandboxed(stream: &mut TcpStream, path: &Path) -> std::io::Result<()> {
+    let bytes = std::fs::read(path)?;
+    http::respond_bytes_with(
+        stream,
+        "200 OK",
+        http::mime_for_path(path),
+        &bytes,
+        "Content-Security-Policy: sandbox allow-scripts allow-popups allow-downloads\r\n",
+    )
 }
 
 fn handle_unified_event(
@@ -1025,14 +1052,19 @@ fn handle_session_ingest(
 /// `/runs/<id>/<file>` — files of a test run (`index.html`, `output.log`, `events/…`);
 /// `/runs/<id>/files/<file>` — files of a bench session's output directory.
 fn serve_run_file(stream: &mut TcpStream, app: &HubApp, rest: &str) -> std::io::Result<()> {
+    let mut sandboxed = false;
     let found = rest.split_once('/').and_then(|(id, rel)| {
         if let Some(artifact) = rel.strip_prefix("files/") {
+            sandboxed = true;
             return store::artifact_file(&app.paths.root, id, artifact);
         }
         let rel = if rel.is_empty() { "index.html" } else { rel };
         store::run_file(&app.paths.root, id, rel)
     });
     match found {
+        // Bench output is written by the benchmarked program: keep its pages out of the
+        // hub's origin so their scripts cannot call the hub's process-starting endpoints.
+        Some(path) if sandboxed => serve_file_sandboxed(stream, &path),
         Some(path) => serve_file(stream, &path),
         None => http::respond(
             stream,

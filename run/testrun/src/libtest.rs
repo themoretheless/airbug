@@ -113,8 +113,13 @@ impl Collector {
             return;
         }
         if let Some((name, outcome)) = result_line(line) {
-            self.dangling = None;
-            self.outcome(name, outcome, now_s);
+            if is_outcome(outcome) {
+                self.dangling = None;
+                self.outcome(name, outcome, now_s);
+            } else if !outcome.starts_with("bench:") {
+                // `--nocapture` output printed without a newline: the outcome follows later.
+                self.dangling = Some(name.to_string());
+            }
             return;
         }
         if let Some(name) = line
@@ -126,7 +131,7 @@ impl Collector {
         }
         if let Some(name) = self.dangling.clone() {
             let trimmed = line.trim();
-            if trimmed == "ok" || trimmed.starts_with("FAILED") || trimmed.starts_with("ignored") {
+            if is_outcome(trimmed) {
                 self.dangling = None;
                 self.outcome(&name, trimmed, now_s);
             }
@@ -409,6 +414,11 @@ fn is_running_count(line: &str) -> bool {
         .is_some_and(|n| n.parse::<usize>().is_ok())
 }
 
+/// `ok`, `FAILED…` or `ignored…`: the outcomes libtest prints after `test name ...`.
+fn is_outcome(text: &str) -> bool {
+    text == "ok" || text.starts_with("FAILED") || text.starts_with("ignored")
+}
+
 /// `---- name stdout ----` → `name`.
 fn header_name(line: &str) -> Option<&str> {
     line.strip_prefix("---- ")?.strip_suffix(" stdout ----")
@@ -520,6 +530,22 @@ test src/lib.rs - add (line 3) ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
 ";
+
+    #[test]
+    fn nocapture_output_before_outcome_keeps_result() {
+        let mut c = Collector::new(Report::default());
+        feed_list(&mut c, LIST);
+        feed_run(
+            &mut c,
+            "     Running unittests src/lib.rs (target/debug/deps/demo-0123456789abcdef)\n\
+             test tests::adds ... hello\n\
+             ok\n",
+        );
+        assert_eq!(
+            status(&c, "demo (src/lib.rs)", "tests::adds"),
+            TestStatus::Passed
+        );
+    }
 
     #[test]
     fn list_then_run_attributes_every_outcome() {

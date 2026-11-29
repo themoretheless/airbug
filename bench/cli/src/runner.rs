@@ -102,11 +102,13 @@ impl ChildGuard {
 }
 impl Drop for ChildGuard {
     fn drop(&mut self) {
+        // Kill the whole group even after the worker exited: helpers it left
+        // behind would perturb later measurements or hold the log pipes.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        }
         if !self.reaped {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-            }
             let _ = self.child.kill();
             let _ = self.child.wait();
         }

@@ -5,14 +5,54 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Mutex, MutexGuard,
+        Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    thread::{self, ThreadId},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+/// Owner thread and nesting depth of the reentrant [`EnvScope`] lock.
+static ENV_LOCK: Mutex<Option<(ThreadId, usize)>> = Mutex::new(None);
+static ENV_FREE: Condvar = Condvar::new();
+
+/// Reentrant hold on [`ENV_LOCK`]: one test may nest several [`EnvScope`]s.
+#[derive(Debug)]
+struct EnvLock;
+
+impl EnvLock {
+    fn acquire() -> Self {
+        let me = thread::current().id();
+        let mut owner = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match &mut *owner {
+                None => {
+                    *owner = Some((me, 1));
+                    return Self;
+                }
+                Some((id, depth)) if *id == me => {
+                    *depth += 1;
+                    return Self;
+                }
+                Some(_) => owner = ENV_FREE.wait(owner).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
+}
+
+impl Drop for EnvLock {
+    fn drop(&mut self) {
+        let mut owner = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, depth)) = &mut *owner {
+            *depth -= 1;
+            if *depth == 0 {
+                *owner = None;
+                ENV_FREE.notify_one();
+            }
+        }
+    }
+}
 
 /// Unique temporary directory removed on [`Drop`].
 #[derive(Debug)]
@@ -55,23 +95,26 @@ impl Drop for TempDir {
 
 /// Sets an environment variable and restores the previous value on [`Drop`].
 ///
-/// Holds a process-wide lock while alive so concurrent tests using [`EnvScope`]
-/// do not race on environment mutations.
+/// Holds a process-wide reentrant lock while alive, so concurrent tests using
+/// [`EnvScope`] do not race on environment mutations and one test can nest
+/// several scopes. Drop nested scopes in reverse order. The lock does not cover
+/// code that reads the environment without it (C libraries calling `getenv`).
 #[derive(Debug)]
 pub struct EnvScope {
     key: OsString,
     previous: Option<OsString>,
-    _lock: MutexGuard<'static, ()>,
+    _lock: EnvLock,
 }
 
 impl EnvScope {
     /// Set `key` to `value` for the lifetime of the returned guard.
     #[allow(unsafe_code)]
     pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = EnvLock::acquire();
         let key = key.as_ref().to_os_string();
         let previous = env::var_os(&key);
-        // SAFETY: serialized by process-wide `ENV_LOCK`; restored on Drop for this process.
+        // SAFETY: serialized against other `EnvScope`s by `ENV_LOCK`; readers that bypass
+        // the lock (foreign `getenv`) are outside this guarantee, as documented above.
         unsafe {
             env::set_var(&key, value.as_ref());
         }
@@ -172,4 +215,23 @@ macro_rules! check_all {
         $(if !$check { failures.push(stringify!($check)); })+
         assert!(failures.is_empty(), "failed checks:\n{}", failures.join("\n"));
     }};
+}
+
+#[cfg(test)]
+mod env_scope_tests {
+    use super::EnvScope;
+
+    #[test]
+    fn nested_scopes_do_not_deadlock_and_restore_in_order() {
+        let key = "AIRBUG_ENV_SCOPE_NESTED_TEST";
+        {
+            let _outer = EnvScope::set(key, "outer");
+            {
+                let _inner = EnvScope::set(key, "inner");
+                assert_eq!(std::env::var(key).as_deref(), Ok("inner"));
+            }
+            assert_eq!(std::env::var(key).as_deref(), Ok("outer"));
+        }
+        assert!(std::env::var_os(key).is_none());
+    }
 }

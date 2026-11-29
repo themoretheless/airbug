@@ -1,4 +1,6 @@
 //! Clap CLI surface for cargo-airbug-bench.
+// clap's derived `from_arg_matches` has a large stack frame; it runs once at startup.
+#![allow(clippy::large_unopt_stack_frames)]
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 

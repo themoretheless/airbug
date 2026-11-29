@@ -14,6 +14,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub body_too_large: bool,
+    /// A body framed other than by `Content-Length` (e.g. chunked), which is not decoded.
+    pub length_required: bool,
 }
 
 fn is_loopback_authority(authority: &str) -> bool {
@@ -137,7 +139,7 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
         })
         .unwrap_or(0);
 
-    let headers = header
+    let headers: Vec<(String, String)> = header
         .lines()
         .skip(1)
         .filter_map(|line| {
@@ -145,6 +147,8 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
             Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
         })
         .collect();
+
+    let length_required = headers.iter().any(|(k, _)| k == "transfer-encoding");
 
     let max_body = if is_otlp_wire_path(&path) {
         MAX_OTLP_DECOMPRESSED_BYTES
@@ -159,6 +163,7 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
             headers,
             body: Vec::new(),
             body_too_large: true,
+            length_required: false,
         });
     }
 
@@ -179,6 +184,7 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
         headers,
         body,
         body_too_large: false,
+        length_required,
     })
 }
 
@@ -284,9 +290,20 @@ pub fn respond_bytes(
     mime: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    respond_bytes_with(stream, status, mime, body, "")
+}
+
+/// [`respond_bytes`] with extra header lines, each ending in `\r\n`.
+pub fn respond_bytes_with(
+    stream: &mut TcpStream,
+    status: &str,
+    mime: &str,
+    body: &[u8],
+    extra_headers: &str,
+) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{extra_headers}Connection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)

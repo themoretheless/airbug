@@ -238,7 +238,13 @@ impl SqliteIssueStore {
 impl IssueStore for SqliteIssueStore {
     fn ingest(&self, event: Event, webhook: Option<&str>) -> Result<IngestResponse> {
         validate_schema(&event)?;
-        self.with_conn(|conn| ingest_unlocked(conn, event, webhook))
+        self.with_conn(|conn| {
+            // One transaction, so a failed statement never leaves the count without its occurrence.
+            let tx = conn.unchecked_transaction()?;
+            let response = ingest_unlocked(&tx, event, webhook)?;
+            tx.commit()?;
+            Ok(response)
+        })
     }
 
     fn list(&self) -> IssuesList {

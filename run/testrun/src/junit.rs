@@ -14,6 +14,8 @@ fn escape_xml(s: &str) -> String {
             '\'' => out.push_str("&apos;"),
             // Strip illegal XML 1.0 control characters except \t, \n, \r
             c if c < '\u{20}' && c != '\t' && c != '\n' && c != '\r' => {}
+            // U+FFFE and U+FFFF are not XML 1.0 characters either.
+            '\u{FFFE}' | '\u{FFFF}' => {}
             c => out.push(c),
         }
     }

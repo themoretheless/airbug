@@ -133,7 +133,8 @@ fn emit(event: &str) -> io::Result<()> {
     if file.metadata()?.len() + event.len() as u64 + 1 > MAX_EVENTS {
         return Err(io::Error::other("Airbug report event limit exceeded"));
     }
-    writeln!(file, "{event}")
+    // One write per line, so appends from concurrent processes never interleave.
+    file.write_all(format!("{event}\n").as_bytes())
 }
 fn record(event: &str) {
     if let Err(error) = emit(event) {

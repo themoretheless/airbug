@@ -718,6 +718,7 @@ mod tests {
             headers: vec![("content-encoding".into(), "gzip".into())],
             body: compressed,
             body_too_large: false,
+            length_required: false,
         };
         let decoded = decode_body(&req).unwrap();
         let ev = parse_sentry_event_json(&decoded).unwrap();

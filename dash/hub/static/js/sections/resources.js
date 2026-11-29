@@ -153,7 +153,7 @@ async function runAction(name, act) {
   if (!name || !act) return;
   try {
     toast(`${act} ${name}…`);
-    await post(`resources/${enc(name)}/${act}`);
+    await post(`resources/${enc(name)}/${act}`, {});
     selectedName = name;
     await refresh();
   } catch (err) {

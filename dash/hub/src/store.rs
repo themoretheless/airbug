@@ -269,8 +269,24 @@ pub fn artifact_file(root: &Path, id: &str, rel: &str) -> Option<PathBuf> {
         return None;
     }
     let dir = PathBuf::from(manifest.artifacts?).canonicalize().ok()?;
+    if !plausible_artifacts_dir(&dir) || rel.split('/').any(|seg| seg.starts_with('.')) {
+        return None;
+    }
     let path = dir.join(rel).canonicalize().ok()?;
     (path.starts_with(&dir) && path.is_file()).then_some(path)
+}
+
+/// The manifest names the artifacts root, and any local process can write a manifest.
+/// Refuse roots that would expose a whole tree: `/`, the home directory or one of its
+/// ancestors. Hidden files are refused separately (`.ssh`, `.env`, …).
+fn plausible_artifacts_dir(dir: &Path) -> bool {
+    if dir.parent().is_none() {
+        return false;
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .and_then(|h| PathBuf::from(h).canonicalize().ok());
+    !home.is_some_and(|home| home.starts_with(dir))
 }
 
 /// `"1712345678s unix"` or ISO-8601 (`YYYY-MM-DDTHH:MM:SS(.mmm)Z`) → milliseconds.
@@ -778,6 +794,23 @@ mod tests {
         assert!(served("0/progress.json").is_some());
         assert!(served("../../.airbug/runs/bench-1-2/manifest.json").is_none());
         assert!(artifact_file(&root, "..", "report.html").is_none());
+        fs::write(out.join(".env"), "SECRET=1").unwrap();
+        assert!(served(".env").is_none());
+
+        // A manifest any local process can write must not turn `/` into the served root.
+        let wide = runs_dir(&root).join("bench-3-4");
+        fs::create_dir_all(&wide).unwrap();
+        let manifest = Manifest {
+            run_id: "bench-3-4".into(),
+            artifacts: Some("/".into()),
+            ..manifest
+        };
+        fs::write(
+            wide.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(artifact_file(&root, "bench-3-4", "etc/hosts").is_none());
         let _ = fs::remove_dir_all(&root);
     }
 
