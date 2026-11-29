@@ -397,6 +397,13 @@ fn handle_api(
             handle_resource_action(stream, app, p)
         }
         ("POST", "/sessions") => handle_session_ingest(stream, app, req),
+        ("POST", p) if p.starts_with("/sessions/") => {
+            let hub_uuid = &p["/sessions/".len()..];
+            if app.hub_id != hub_uuid {
+                return http::respond_err(stream, "404 Not Found", &HubError::msg("hub not found"));
+            }
+            handle_session_ingest(stream, app, req)
+        }
         ("GET", "/releases") => http::respond_json(
             stream,
             "200 OK",
@@ -459,7 +466,7 @@ fn handle_api(
             }
         }
 
-        ("POST", p) if p.starts_with("/issues/") => handle_issue_action(stream, app, p),
+        ("POST", p) if p.starts_with("/issues/") => handle_issue_action(stream, app, req, p),
         _ => http::respond(
             stream,
             "404 Not Found",
@@ -608,7 +615,7 @@ fn handle_bench_run_get(stream: &mut TcpStream, app: &HubApp, path: &str) -> std
             return http::respond_err(stream, "400 Bad Request", &HubError::msg("invalid run_id"));
         }
         if tail == "report" || tail == "report.html" {
-            return serve_file(stream, &app.paths.bench_run_dir(id).join("report.html"));
+            return serve_file_sandboxed(stream, &app.paths.bench_run_dir(id).join("report.html"));
         }
         if tail == "run.json" {
             return serve_file(stream, &app.paths.bench_run_dir(id).join("run.json"));
@@ -647,6 +654,14 @@ fn serve_file(stream: &mut TcpStream, path: &Path) -> std::io::Result<()> {
 }
 
 fn serve_file_sandboxed(stream: &mut TcpStream, path: &Path) -> std::io::Result<()> {
+    if !path.is_file() {
+        return http::respond(
+            stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            "missing",
+        );
+    }
     let bytes = std::fs::read(path)?;
     http::respond_bytes_with(
         stream,
@@ -743,7 +758,7 @@ fn handle_errors_for_hub(
 
 fn handle_event_search(stream: &mut TcpStream, app: &HubApp, req: &Request) -> std::io::Result<()> {
     let path = app.paths.events_file();
-    let records = match std::fs::read_to_string(&path) {
+    let records = match crate::otlp::tail_text(&path, 2 * 1024 * 1024) {
         Ok(content) => content,
         Err(_) => {
             return http::respond_json(
@@ -898,7 +913,19 @@ fn handle_symbolicate_event(
     )
 }
 
-fn handle_issue_action(stream: &mut TcpStream, app: &HubApp, path: &str) -> std::io::Result<()> {
+fn handle_issue_action(
+    stream: &mut TcpStream,
+    app: &HubApp,
+    req: &Request,
+    path: &str,
+) -> std::io::Result<()> {
+    if !req.same_origin_json() {
+        return http::respond_err(
+            stream,
+            "403 Forbidden",
+            &HubError::msg("send JSON (Content-Type: application/json) from the hub page"),
+        );
+    }
     let rest = &path["/issues/".len()..];
     let Some((id, action)) = rest.split_once('/') else {
         return http::respond(
@@ -965,6 +992,13 @@ fn handle_post_test_rules(
     app: &HubApp,
     req: &Request,
 ) -> std::io::Result<()> {
+    if !req.same_origin_json() {
+        return http::respond_err(
+            stream,
+            "403 Forbidden",
+            &HubError::msg("send JSON (Content-Type: application/json) from the hub page"),
+        );
+    }
     use airbug_testrun::defects::{DefectRule, load_rules, save_rules};
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
@@ -1125,7 +1159,13 @@ fn serve_bench_artifact(stream: &mut TcpStream, root: &Path, rel: &str) -> std::
         );
     }
     let bytes = std::fs::read(&canon)?;
-    http::respond_bytes(stream, "200 OK", http::mime_for_path(&canon), &bytes)
+    http::respond_bytes_with(
+        stream,
+        "200 OK",
+        http::mime_for_path(&canon),
+        &bytes,
+        "Content-Security-Policy: sandbox allow-scripts allow-popups allow-downloads\r\n",
+    )
 }
 
 #[allow(dead_code)]

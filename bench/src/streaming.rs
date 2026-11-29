@@ -193,10 +193,12 @@ pub fn decode_compact_observations(bytes: &[u8]) -> Result<Vec<CompactObservatio
         return Err(error("invalid compact observation magic header"));
     }
     let mut pos = 4usize;
-    let dict_len = read_varint(bytes, &mut pos)? as usize;
+    let dict_len = usize::try_from(read_varint(bytes, &mut pos)?)
+        .map_err(|_| error("compact varint overflows usize"))?;
     let mut dict = Vec::with_capacity(dict_len.min(1024));
     for _ in 0..dict_len {
-        let len = read_varint(bytes, &mut pos)? as usize;
+        let len = usize::try_from(read_varint(bytes, &mut pos)?)
+            .map_err(|_| error("compact varint overflows usize"))?;
         let end = pos
             .checked_add(len)
             .ok_or_else(|| error("string length overflow"))?;
@@ -207,10 +209,12 @@ pub fn decode_compact_observations(bytes: &[u8]) -> Result<Vec<CompactObservatio
         pos = end;
     }
 
-    let count = read_varint(bytes, &mut pos)? as usize;
+    let count = usize::try_from(read_varint(bytes, &mut pos)?)
+        .map_err(|_| error("compact varint overflows usize"))?;
     let mut out = Vec::with_capacity(count.min(4096));
     let lookup = |idx: u64| -> Result<String> {
-        dict.get(idx as usize)
+        let i = usize::try_from(idx).map_err(|_| error("compact varint overflows usize"))?;
+        dict.get(i)
             .cloned()
             .ok_or_else(|| error("compact string index out of range"))
     };
@@ -222,7 +226,9 @@ pub fn decode_compact_observations(bytes: &[u8]) -> Result<Vec<CompactObservatio
             .map_err(|_| error("process index exceeds u32"))?;
         let sequence = read_varint(bytes, &mut pos)?;
         let operations = read_varint(bytes, &mut pos)?;
-        let end = pos + 8;
+        let end = pos
+            .checked_add(8)
+            .ok_or_else(|| error("compact f64 offset overflow"))?;
         let fbytes: [u8; 8] = bytes
             .get(pos..end)
             .ok_or_else(|| error("truncated float payload"))?
@@ -237,6 +243,9 @@ pub fn decode_compact_observations(bytes: &[u8]) -> Result<Vec<CompactObservatio
             operations,
             value: f64::from_le_bytes(fbytes),
         });
+    }
+    if pos != bytes.len() {
+        return Err(error("trailing bytes in compact observations"));
     }
     Ok(out)
 }

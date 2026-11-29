@@ -137,7 +137,7 @@ jobs:
       - run: cargo +stable clippy --locked -p airbug-mon --all-targets -- -D warnings
       - name: The window still builds
         if: runner.os == 'macOS'
-        run: cargo +stable check --locked -p airbug-mon --features gui
+        run: cargo +stable clippy --locked -p airbug-mon --features gui --all-targets -- -D warnings
 
   report:
     runs-on: ubuntu-latest

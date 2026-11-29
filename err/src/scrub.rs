@@ -1118,7 +1118,7 @@ fn replace_literal(s: &str, pattern: &str, action: &ScrubAction) -> String {
     while i < s.len() {
         if let Some(end) = match_wildcard_at(s, i, &parts) {
             out.push_str(&action.apply_str(&s[i..end]));
-            i = end.max(i + 1);
+            i = end;
             continue;
         }
         let ch = s[i..].chars().next().unwrap();
@@ -1152,5 +1152,20 @@ fn match_wildcard_at(s: &str, start: usize, parts: &[&str]) -> Option<usize> {
         }
         cur += rel + part.len();
     }
-    Some(cur)
+    (cur > start).then_some(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_wildcard_does_not_match_zero_length_or_panic_on_utf8() {
+        let scrubber = Scrubber::new().add_rule(ScrubRule {
+            target: ScrubTarget::Literal("*".into()),
+            action: ScrubAction::redacted(),
+        });
+        assert_eq!(scrubber.scrub_str("hello world"), "[REDACTED] [REDACTED]");
+        assert_eq!(scrubber.scrub_str("привет мир"), "[REDACTED] [REDACTED]");
+    }
 }

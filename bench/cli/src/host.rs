@@ -301,15 +301,20 @@ fn fallback_cpu_khz() -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 fn fallback_cpu_khz() -> Option<u64> {
-    if let Ok(out) = std::process::Command::new("sysctl")
-        .args(["-n", "hw.cpufrequency"])
-        .output()
-        && out.status.success()
-        && let Ok(text) = String::from_utf8(out.stdout)
-        && let Ok(hz) = text.trim().parse::<u64>()
-        && hz > 0
-    {
-        return Some(hz / 1000);
+    static SYSCTL_CPU_KHZ: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    if let Some(khz) = *SYSCTL_CPU_KHZ.get_or_init(|| {
+        let out = std::process::Command::new("sysctl")
+            .args(["-n", "hw.cpufrequency"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(out.stdout).ok()?;
+        let hz = text.trim().parse::<u64>().ok()?;
+        (hz > 0).then_some(hz / 1000)
+    }) {
+        return Some(khz);
     }
     // On Apple Silicon `hw.cpufrequency` is absent; measure real-time core frequency over a
     // short calibration spin using XNU's `thread_selfcounts` cycle counter against Instant.

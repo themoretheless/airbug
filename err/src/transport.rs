@@ -72,6 +72,7 @@ impl HttpTransport {
             .name("airbug-err-http".into())
             .spawn(move || {
                 let client = match reqwest::blocking::Client::builder()
+                    .connect_timeout(Duration::from_millis(500))
                     .timeout(Duration::from_secs(5))
                     .build()
                 {
@@ -130,10 +131,15 @@ impl HttpTransport {
 
     pub(crate) fn resolved_sessions_url(&self) -> String {
         let base = self.endpoint.trim_end_matches('/');
-        if let Some((prefix, _)) = base.split_once("/api/v1/errors") {
-            return format!("{prefix}/api/v1/sessions");
+        let sessions_base = if let Some((prefix, _)) = base.split_once("/api/v1/errors") {
+            format!("{prefix}/api/v1/sessions")
+        } else {
+            format!("{base}/sessions")
+        };
+        match &self.hub_id {
+            Some(id) if !id.is_empty() => format!("{sessions_base}/{id}"),
+            _ => sessions_base,
         }
-        format!("{base}/sessions")
     }
 
     fn post_json(&self, url: String, body: serde_json::Value) -> Result<(), TransportError> {
@@ -230,5 +236,29 @@ impl EventTransport for MemoryTransport {
             g.push(session.clone());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_sessions_url_includes_hub_id_when_present() {
+        let without_id = HttpTransport::new("http://127.0.0.1:8790/api/v1/errors").unwrap();
+        assert_eq!(
+            without_id.resolved_sessions_url(),
+            "http://127.0.0.1:8790/api/v1/sessions"
+        );
+
+        let with_id = HttpTransport::with_hub_id(
+            "http://127.0.0.1:8790/api/v1/errors",
+            Some("hub-uuid-42".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            with_id.resolved_sessions_url(),
+            "http://127.0.0.1:8790/api/v1/sessions/hub-uuid-42"
+        );
     }
 }

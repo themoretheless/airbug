@@ -373,20 +373,76 @@ impl SpscRing {
 }
 
 /// Versioned sequence lock for reader-heavy `Copy` payloads.
+///
+/// Payload bytes are stored across an array of `AtomicU64` words so concurrent optimistic reads
+/// and exclusive writes perform only atomic memory accesses (zero data-race UB in the Rust/LLVM
+/// memory model).
 pub struct SeqLock<T: Copy> {
     seq: AtomicU64,
-    data: UnsafeCell<T>,
+    slots: Box<[AtomicU64]>,
+    _marker: std::marker::PhantomData<T>,
 }
 
-// SAFETY: Writes are serialized under an exclusive write lock (`write` uses `SeqCst` CAS on odd seq).
+// SAFETY: All shared memory accesses go through `AtomicU64`; `T: Copy + Send` can be transferred across threads.
 unsafe impl<T: Copy + Send> Send for SeqLock<T> {}
 unsafe impl<T: Copy + Send> Sync for SeqLock<T> {}
 
 impl<T: Copy> SeqLock<T> {
+    const WORDS: usize = std::mem::size_of::<T>().div_ceil(8);
+
+    fn encode_words(value: &T, slots: &[AtomicU64]) {
+        let byte_len = std::mem::size_of::<T>();
+        if byte_len == 0 {
+            return;
+        }
+        let mut raw = vec![0u64; slots.len()];
+        // SAFETY: `raw` has at least `size_of::<T>()` bytes (`WORDS * 8 >= byte_len`), and both
+        // pointers are valid for `byte_len` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (value as *const T).cast::<u8>(),
+                raw.as_mut_ptr().cast::<u8>(),
+                byte_len,
+            );
+        }
+        for (slot, word) in slots.iter().zip(raw) {
+            slot.store(word, Relaxed);
+        }
+    }
+
+    fn decode_words(slots: &[AtomicU64]) -> T {
+        let byte_len = std::mem::size_of::<T>();
+        let mut out = MaybeUninit::<T>::zeroed();
+        if byte_len > 0 {
+            let mut raw = vec![0u64; slots.len()];
+            for (dst, slot) in raw.iter_mut().zip(slots) {
+                *dst = slot.load(Relaxed);
+            }
+            // SAFETY: `raw` contains `slots.len() * 8 >= byte_len` initialized bytes and `out`
+            // has `byte_len` writable bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    raw.as_ptr().cast::<u8>(),
+                    out.as_mut_ptr().cast::<u8>(),
+                    byte_len,
+                );
+            }
+        }
+        // SAFETY: `out` was zero-initialized and overwritten with the atomic word snapshot of a
+        // valid `T` (checked by the caller's sequence match before or at return).
+        unsafe { out.assume_init() }
+    }
+
     pub fn new(initial: T) -> Self {
+        let slots: Box<[AtomicU64]> = (0..Self::WORDS)
+            .map(|_| AtomicU64::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self::encode_words(&initial, &slots);
         Self {
             seq: AtomicU64::new(0),
-            data: UnsafeCell::new(initial),
+            slots,
+            _marker: std::marker::PhantomData,
         }
     }
 
@@ -399,10 +455,8 @@ impl<T: Copy> SeqLock<T> {
                     .compare_exchange_weak(s, s + 1, AcqRel, Relaxed)
                     .is_ok()
             {
-                // SAFETY: `s + 1` is odd and exclusively acquired by this writer.
-                unsafe {
-                    *self.data.get() = value;
-                }
+                std::sync::atomic::fence(Release);
+                Self::encode_words(&value, &self.slots);
                 self.seq.store(s + 2, Release);
                 return;
             }
@@ -417,10 +471,7 @@ impl<T: Copy> SeqLock<T> {
                 std::hint::spin_loop();
                 continue;
             }
-            // SAFETY: Optimistic copy re-verified below against `s2 == s1`; zero UB only if `T` has
-            // no interior invalid bit-patterns (guaranteed for plain `Copy` primitives in benchmarks)
-            // — even better, guard concurrent writes with atomic fence around read.
-            let val = unsafe { std::ptr::read_volatile(self.data.get()) };
+            let val = Self::decode_words(&self.slots);
             std::sync::atomic::fence(Acquire);
             let s2 = self.seq.load(Relaxed);
             if s1 == s2 {

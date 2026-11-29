@@ -36,9 +36,25 @@ pub struct LaunchRequest {
 }
 
 static ACTIVE_RUNS: OnceLock<Mutex<HashMap<String, Arc<Mutex<Child>>>>> = OnceLock::new();
+static LAUNCH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn active_runs() -> &'static Mutex<HashMap<String, Arc<Mutex<Child>>>> {
     ACTIVE_RUNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 0
+    {
+        unsafe {
+            let _ = kill(-pgid, SIGKILL);
+        }
+    }
 }
 
 fn valid_target_name(s: &str) -> bool {
@@ -166,6 +182,10 @@ fn active_run_id() -> Option<String> {
 
 /// `POST /api/v1/bench/launch` — allocate a run session and spawn `cargo bench`.
 pub fn launch(app: &HubApp, req: LaunchRequest) -> Result<Value> {
+    let _launch_guard = LAUNCH_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(running_id) = active_run_id() {
         return Err(HubError::msg(format!(
             "busy: bench run {running_id} is already running"
@@ -334,6 +354,11 @@ pub fn launch(app: &HubApp, req: LaunchRequest) -> Result<Value> {
     if req.env_mixed_case {
         cmd.env("LIN_BENCH_MIXED_CASE", "1");
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let child = match cmd.spawn() {
         Ok(c) => c,
@@ -353,6 +378,7 @@ pub fn launch(app: &HubApp, req: LaunchRequest) -> Result<Value> {
     if let Ok(mut map) = active_runs().lock() {
         map.insert(run_id.clone(), Arc::clone(&handle));
     }
+    drop(_launch_guard);
 
     thread::spawn(move || {
         let mut exited_ok = false;
@@ -416,7 +442,10 @@ pub fn cancel(root: &Path, run_id: &str) -> Result<Value> {
         .and_then(|map| map.get(run_id).cloned())
         .ok_or_else(|| HubError::msg("bench run is not running under the hub"))?;
     if let Ok(mut child) = handle.lock() {
+        #[cfg(unix)]
+        kill_process_group(child.id());
         let _ = child.kill();
+        let _ = child.wait();
     }
     let out_dir = RootPaths::new(root).bench_run_dir(run_id);
     if out_dir.is_dir() {
@@ -426,6 +455,22 @@ pub fn cancel(root: &Path, run_id: &str) -> Result<Value> {
         );
     }
     Ok(json!({ "ok": true, "run_id": run_id, "state": "cancelled" }))
+}
+
+/// Stop all active hub-launched benchmark subprocesses on hub shutdown.
+pub fn cancel_all() {
+    let handles: Vec<Arc<Mutex<Child>>> = active_runs()
+        .lock()
+        .map(|mut map| map.drain().map(|(_, h)| h).collect())
+        .unwrap_or_default();
+    for handle in handles {
+        if let Ok(mut child) = handle.lock() {
+            #[cfg(unix)]
+            kill_process_group(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 #[cfg(test)]

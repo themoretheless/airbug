@@ -399,10 +399,26 @@ impl Measurement for PerfCounter {
     type Value = u64;
 
     fn metric(&self) -> Metric {
+        let scope = if cfg!(target_os = "macos") {
+            match self.event {
+                Event::PageFaults => "getrusage(RUSAGE_SELF); process-wide; user and kernel space",
+                _ => "XNU thread_selfcounts; calling thread; user and kernel space",
+            }
+        } else if cfg!(target_os = "windows") {
+            match self.event {
+                Event::PageFaults => "K32GetProcessMemoryInfo; process-wide; user and kernel space",
+                _ => "perf_event v1; calling thread; user space only",
+            }
+        } else {
+            match self.event {
+                Event::PageFaults => "perf_event v1; calling thread; user and kernel space",
+                _ => "perf_event v1; calling thread; user space only",
+            }
+        };
         Metric {
             id: self.event.id().into(),
             unit: "events".into(),
-            scope: "perf_event v1; calling thread; user space only".into(),
+            scope: scope.into(),
             phase: "measurement".into(),
             statistic: "batch_total".into(),
             direction: Direction::Lower,

@@ -254,6 +254,7 @@ struct BarrierState {
     expected: Option<usize>,
     expected_order: Option<Vec<String>>,
     completed: Vec<String>,
+    cancelled: usize,
     in_flight: usize,
     wakers: Vec<std::task::Waker>,
 }
@@ -264,7 +265,7 @@ impl BarrierState {
             return false;
         }
         match self.expected {
-            Some(n) => self.completed.len() >= n,
+            Some(n) => self.completed.len() + self.cancelled >= n,
             None => true,
         }
     }
@@ -277,11 +278,20 @@ impl BarrierState {
         if let Some(expected) = self.expected
             && self.completed.len() != expected
         {
-            details.push(format!(
-                "expected {expected} completions, got {} ({:?})",
-                self.completed.len(),
-                self.completed
-            ));
+            if self.cancelled > 0 {
+                details.push(format!(
+                    "expected {expected} completions, got {} ({:?}; {} cancelled)",
+                    self.completed.len(),
+                    self.completed,
+                    self.cancelled
+                ));
+            } else {
+                details.push(format!(
+                    "expected {expected} completions, got {} ({:?})",
+                    self.completed.len(),
+                    self.completed
+                ));
+            }
         }
         if let Some(expected_order) = &self.expected_order
             && &self.completed != expected_order
@@ -353,9 +363,7 @@ impl CompletionBarrier {
     {
         let order: Vec<String> = order.into_iter().map(Into::into).collect();
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.expected.is_none() {
-            state.expected = Some(order.len());
-        }
+        state.expected = Some(order.len());
         state.expected_order = Some(order);
         drop(state);
         self
@@ -526,6 +534,8 @@ impl CompletionToken {
             state.in_flight = state.in_flight.saturating_sub(1);
             if record {
                 state.completed.push(std::mem::take(&mut self.label));
+            } else {
+                state.cancelled += 1;
             }
             self.inner.cv.notify_all();
             if state.is_done() {
@@ -572,5 +582,46 @@ impl std::future::Future for CompletionDoneFuture {
             state.wakers.push(waker.clone());
         }
         std::task::Poll::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    #[test]
+    fn cancelled_token_wakes_wait_and_await_done_with_error_and_expect_order_updates_expected() {
+        let barrier = CompletionBarrier::new(2);
+        let t1 = barrier.enter("one");
+        let t2 = barrier.enter("two");
+        t1.complete();
+        t2.cancel();
+        assert!(barrier.is_done());
+        let err = barrier.wait().unwrap_err();
+        assert!(
+            err.details.iter().any(|d| d.contains("1 cancelled")),
+            "expected cancellation detail in {err}"
+        );
+
+        let async_barrier = CompletionBarrier::new(2);
+        let a1 = async_barrier.enter("one");
+        let a2 = async_barrier.enter("two");
+        let mut fut = std::pin::pin!(async_barrier.await_done());
+        let noop = Waker::noop();
+        let mut cx = Context::from_waker(noop);
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        a1.complete();
+        a2.cancel();
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+
+        let reordered = CompletionBarrier::new(5).expect_order(["first", "second"]);
+        reordered.complete("first");
+        reordered.complete("second");
+        assert!(reordered.is_done());
+        reordered.wait().unwrap();
     }
 }

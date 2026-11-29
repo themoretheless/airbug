@@ -89,13 +89,15 @@ fn tail_single_file(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     Ok(buf)
 }
 
-/// Find the newest rotated backup matching `<stem>-*.<ext>` in `path.parent()`.
+/// Find the newest rotated backup matching `<stem>-*.<ext>` or `<filename>.<index>` in `path.parent()`.
 pub fn newest_rotated_backup(path: &Path) -> Option<PathBuf> {
     let dir = path.parent()?;
+    let file_name = path.file_name()?.to_str()?;
     let stem = path.file_stem()?.to_str()?;
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("json");
     let prefix = format!("{stem}-");
     let suffix = format!(".{ext}");
+    let dot_prefix = format!("{file_name}.");
 
     let entries = fs::read_dir(dir).ok()?;
     let mut candidates: Vec<(Reverse<usize>, SystemTime, String, PathBuf)> = Vec::new();
@@ -108,20 +110,24 @@ pub fn newest_rotated_backup(path: &Path) -> Option<PathBuf> {
         let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some(rest) = name.strip_prefix(&prefix) else {
+        let mid = if let Some(rest) = name.strip_prefix(&prefix)
+            && let Some(m) = rest.strip_suffix(&suffix)
+            && !m.is_empty()
+        {
+            m
+        } else if let Some(m) = name.strip_prefix(&dot_prefix)
+            && !m.is_empty()
+            && m.bytes().all(|b| b.is_ascii_digit())
+        {
+            m
+        } else {
             continue;
         };
-        let Some(mid) = rest.strip_suffix(&suffix) else {
-            continue;
-        };
-        if mid.is_empty() {
-            continue;
-        }
         let mtime = entry
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        // Numeric backup indices (`logs-1.json`, `logs-2.json`): index 1 is always newer than 2.
+        // Numeric backup indices (`logs-1.json`, `events.jsonl.1`): index 1 is always newer than 2.
         // Timestamped otelcol backups (`logs-2026-11-12T...json`): rank by mtime & filename.
         let num_rank = mid.parse::<usize>().unwrap_or(0);
         let order_key = if num_rank > 0 {
@@ -493,6 +499,17 @@ mod tests {
         let tailed = tail_text(&primary, 4096).unwrap();
         let chunks = split_json_values(&tailed);
         assert_eq!(chunks, vec!["{\"seq\":2}", "{\"seq\":3}", "{\"seq\":4}"]);
+
+        let events_rot = dir.join("events.jsonl.1");
+        let events_cur = dir.join("events.jsonl");
+        std::fs::write(&events_rot, "{\"e\":1}\n").unwrap();
+        std::fs::write(&events_cur, "{\"e\":2}\n").unwrap();
+        let ev_tailed = tail_text(&events_cur, 4096).unwrap();
+        assert_eq!(
+            split_json_values(&ev_tailed),
+            vec!["{\"e\":1}", "{\"e\":2}"]
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

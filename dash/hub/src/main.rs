@@ -1,4 +1,4 @@
-use airbug_hub::{app, collector, config, serve};
+use airbug_hub::{app, bench_launch, collector, config, serve};
 
 use std::{env, path::PathBuf, process, sync::Arc};
 
@@ -151,13 +151,17 @@ fn main() {
                 }
             }
 
-            if collector.is_some() || command == "up" {
+            {
                 let root_for_handler = Arc::new(root.clone());
                 let app_for_handler = Arc::clone(&app);
+                let has_collector = collector.is_some();
                 if let Err(err) = ctrlc::set_handler(move || {
                     tracing::info!("hub: stopping (Ctrl+C)");
-                    app_for_handler.resources.stop_all();
-                    collector::emergency_stop(root_for_handler.as_ref());
+                    app_for_handler.resources.shutdown_all();
+                    bench_launch::cancel_all();
+                    if has_collector {
+                        collector::emergency_stop(root_for_handler.as_ref());
+                    }
                     process::exit(0);
                 }) {
                     tracing::warn!(error = %err, "could not install Ctrl+C handler");
@@ -165,7 +169,8 @@ fn main() {
             }
 
             if let Err(err) = serve::serve(Arc::clone(&app)) {
-                app.resources.stop_all();
+                app.resources.shutdown_all();
+                bench_launch::cancel_all();
                 if let Some(handle) = collector {
                     handle.stop();
                 }

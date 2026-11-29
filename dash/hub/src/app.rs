@@ -200,6 +200,15 @@ impl HubApp {
         if let Some(parent) = events_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let current_len = std::fs::metadata(&events_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if current_len > 0
+            && current_len.saturating_add(buf.len() as u64) > crate::config::OTLP_ROTATE_BYTES
+        {
+            let rotated = events_path.with_extension("jsonl.1");
+            let _ = std::fs::rename(&events_path, rotated);
+        }
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .create(true)

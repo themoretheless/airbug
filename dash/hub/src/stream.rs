@@ -196,6 +196,60 @@ fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io
     stream.flush()
 }
 
+const MAX_WS_CLIENT_FRAME_BYTES: usize = 64 * 1024;
+
+fn read_ws_client_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+    let mut first = [0u8; 1];
+    match stream.read(&mut first) {
+        Ok(0) => return Ok(None),
+        Ok(_) => {}
+        Err(e) => return Err(e),
+    }
+    let mut second = [0u8; 1];
+    stream.read_exact(&mut second)?;
+    let hdr = [first[0], second[0]];
+    let opcode = hdr[0] & 0x0F;
+    let masked = (hdr[1] & 0x80) != 0;
+    let len_code = (hdr[1] & 0x7F) as usize;
+    let len = if len_code <= 125 {
+        len_code
+    } else if len_code == 126 {
+        let mut ext = [0u8; 2];
+        stream.read_exact(&mut ext)?;
+        u16::from_be_bytes(ext) as usize
+    } else {
+        let mut ext = [0u8; 8];
+        stream.read_exact(&mut ext)?;
+        let raw_len = u64::from_be_bytes(ext);
+        usize::try_from(raw_len).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ws frame payload exceeds usize",
+            )
+        })?
+    };
+    if len > MAX_WS_CLIENT_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "ws client frame payload exceeds limit",
+        ));
+    }
+    let mut mask = [0u8; 4];
+    if masked {
+        stream.read_exact(&mut mask)?;
+    }
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        stream.read_exact(&mut payload)?;
+        if masked {
+            for (i, byte) in payload.iter_mut().enumerate() {
+                *byte ^= mask[i % 4];
+            }
+        }
+    }
+    Ok(Some((opcode, payload)))
+}
+
 /// `#201` WebSocket progress/event live stream endpoint (`GET /api/v1/ws`).
 pub fn handle_ws(stream: &mut TcpStream, app: &HubApp, req: &Request) -> std::io::Result<()> {
     let Some(key) = req.header("sec-websocket-key") else {
@@ -247,29 +301,24 @@ pub fn handle_ws(stream: &mut TcpStream, app: &HubApp, req: &Request) -> std::io
                     break;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let mut peek = [0u8; 2];
-                match stream.read(&mut peek) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let opcode = peek[0] & 0x0F;
-                        if opcode == 0x8 {
-                            let _ = write_ws_frame(stream, 0x8, &[]);
-                            break;
-                        }
-                        if opcode == 0x9 {
-                            let _ = write_ws_frame(stream, 0xA, &[]);
-                        }
-                        let _ = n;
+            Err(mpsc::RecvTimeoutError::Timeout) => match read_ws_client_frame(stream) {
+                Ok(None) => break,
+                Ok(Some((opcode, payload))) => {
+                    if opcode == 0x8 {
+                        let _ = write_ws_frame(stream, 0x8, &[]);
+                        break;
                     }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) => {}
-                    Err(_) => break,
+                    if opcode == 0x9 {
+                        let _ = write_ws_frame(stream, 0xA, &payload);
+                    }
                 }
-            }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            },
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
@@ -560,5 +609,45 @@ mod tests {
         assert_eq!(snap["dropped_total"], 15);
         assert_eq!(snap["active_subscribers"], 1);
         assert_eq!(snap["events"].as_array().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn read_ws_client_frame_unmasks_ping_payload_and_close() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let mask = [0x37u8, 0xFA, 0x21, 0x3D];
+            let payload = b"ping-data";
+            let mut frame = vec![0x89, 0x80 | (payload.len() as u8)];
+            frame.extend_from_slice(&mask);
+            for (i, &b) in payload.iter().enumerate() {
+                frame.push(b ^ mask[i % 4]);
+            }
+            // Follow immediately with a masked Close frame (2-byte status 1000 = 0x03E8)
+            let close_payload = [0x03u8, 0xE8];
+            frame.push(0x88);
+            frame.push(0x80 | (close_payload.len() as u8));
+            frame.extend_from_slice(&mask);
+            for (i, &b) in close_payload.iter().enumerate() {
+                frame.push(b ^ mask[i % 4]);
+            }
+            s.write_all(&frame).unwrap();
+            s.flush().unwrap();
+        });
+
+        let (mut server_stream, _) = listener.accept().unwrap();
+        server_stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (op1, data1) = read_ws_client_frame(&mut server_stream).unwrap().unwrap();
+        assert_eq!(op1, 0x9);
+        assert_eq!(data1, b"ping-data");
+
+        let (op2, data2) = read_ws_client_frame(&mut server_stream).unwrap().unwrap();
+        assert_eq!(op2, 0x8);
+        assert_eq!(data2, vec![0x03, 0xE8]);
+
+        client.join().unwrap();
     }
 }

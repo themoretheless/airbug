@@ -20,7 +20,7 @@ struct OtelSpanState {
 }
 
 thread_local! {
-    static ENTERED_GUARDS: RefCell<Vec<(Id, ContextGuard)>> = const { RefCell::new(Vec::new()) };
+    static ENTERED_GUARDS: RefCell<Vec<(Id, Context, ContextGuard)>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Default)]
@@ -256,9 +256,9 @@ where
             .get::<OtelSpanState>()
             .map(|s| s.cx.clone());
         if let Some(cx) = maybe_cx {
-            let guard = cx.attach();
+            let guard = cx.clone().attach();
             let _ = ENTERED_GUARDS.try_with(|stack| {
-                stack.borrow_mut().push((id.clone(), guard));
+                stack.borrow_mut().push((id.clone(), cx, guard));
             });
         }
     }
@@ -266,9 +266,27 @@ where
     fn on_exit(&self, id: &Id, _ctx: LayerContext<'_, S>) {
         let _ = ENTERED_GUARDS.try_with(|stack| {
             let mut stack = stack.borrow_mut();
-            if let Some(pos) = stack.iter().rposition(|(entered_id, _)| entered_id == id) {
-                let (_removed_id, guard) = stack.remove(pos);
-                drop(guard);
+            let Some(pos) = stack
+                .iter()
+                .rposition(|(entered_id, _, _)| entered_id == id)
+            else {
+                return;
+            };
+            if pos + 1 == stack.len() {
+                stack.pop();
+            } else {
+                let tail: Vec<(Id, Context, ContextGuard)> = stack.drain(pos..).collect();
+                let mut remaining = Vec::with_capacity(tail.len().saturating_sub(1));
+                for (idx, (rem_id, rem_cx, guard)) in tail.into_iter().enumerate().rev() {
+                    drop(guard);
+                    if idx > 0 {
+                        remaining.push((rem_id, rem_cx));
+                    }
+                }
+                for (rem_id, rem_cx) in remaining.into_iter().rev() {
+                    let guard = rem_cx.clone().attach();
+                    stack.push((rem_id, rem_cx, guard));
+                }
             }
         });
     }
@@ -340,5 +358,54 @@ where
         {
             state.cx.span().end();
         }
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use crate::{TelemetryConfig, current_trace_id, install_test};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[test]
+    fn non_lifo_span_exit_preserves_remaining_active_context() {
+        let _lock = crate::tests::INIT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (handle, _exporters) =
+            install_test(TelemetryConfig::new().service_name("non-lifo-test")).unwrap();
+
+        let subscriber = tracing_subscriber::registry().with(tracing_layer());
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(current_trace_id(), None);
+
+            let span_a = tracing::info_span!(parent: None, "span_a");
+            let span_b = tracing::info_span!(parent: None, "span_b");
+
+            let enter_a = span_a.enter();
+            let trace_a = current_trace_id().expect("span_a trace_id");
+
+            let enter_b = span_b.enter();
+            let trace_b = current_trace_id().expect("span_b trace_id");
+            assert_ne!(trace_a, trace_b);
+
+            // Non-LIFO exit: exit span_a while span_b is still entered.
+            drop(enter_a);
+            assert_eq!(
+                current_trace_id().as_deref(),
+                Some(trace_b.as_str()),
+                "active context must remain span_b after non-LIFO exit of span_a"
+            );
+
+            // Now exit span_b: context must return to None.
+            drop(enter_b);
+            assert_eq!(
+                current_trace_id(),
+                None,
+                "context must return to None after exiting span_b"
+            );
+        });
+
+        drop(handle);
     }
 }

@@ -84,17 +84,51 @@ pub(crate) struct Lease(#[allow(dead_code)] File);
 struct ChildGuard {
     child: std::process::Child,
     reaped: bool,
+    #[cfg(unix)]
+    group_signaled: bool,
 }
 impl ChildGuard {
     fn new(child: std::process::Child) -> Self {
         Self {
             child,
             reaped: false,
+            #[cfg(unix)]
+            group_signaled: false,
+        }
+    }
+    #[cfg(unix)]
+    fn signal_group_once(&mut self) {
+        if !self.group_signaled {
+            // SAFETY: Called only while `self.child` has not yet been reaped by `waitpid`,
+            // so `self.child.id()` still refers to this process group leader.
+            unsafe {
+                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            }
+            self.group_signaled = true;
         }
     }
     fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(unix)]
+        if !self.reaped && !self.group_signaled {
+            // SAFETY: `waitid` with `WNOWAIT | WNOHANG` peeks exit state without reaping the
+            // child, keeping the PID reserved until `self.child.try_wait()` reaps it below.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let rc = libc::waitid(
+                    libc::P_PID,
+                    self.child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                );
+                if rc == 0 && info.si_pid() != 0 {
+                    self.signal_group_once();
+                }
+            }
+        }
         let status = self.child.try_wait()?;
         if status.is_some() {
+            #[cfg(unix)]
+            self.signal_group_once();
             self.reaped = true;
         }
         Ok(status)
@@ -102,15 +136,14 @@ impl ChildGuard {
 }
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        // Kill the whole group even after the worker exited: helpers it left
-        // behind would perturb later measurements or hold the log pipes.
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-        }
         if !self.reaped {
+            // Kill the whole group while the leader PID is still un-reaped: helpers it left
+            // behind would perturb later measurements or hold the log pipes.
+            #[cfg(unix)]
+            self.signal_group_once();
             let _ = self.child.kill();
             let _ = self.child.wait();
+            self.reaped = true;
         }
     }
 }

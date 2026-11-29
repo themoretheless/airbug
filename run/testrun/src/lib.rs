@@ -518,7 +518,13 @@ fn stream(
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => on_line(Some(line.as_str())),
-            Err(mpsc::RecvTimeoutError::Timeout) => on_line(None),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                on_line(None);
+                if INTERRUPTED.load(Ordering::SeqCst) {
+                    let _ = child.kill();
+                    break;
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if exited.is_none()

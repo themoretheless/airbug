@@ -21,6 +21,7 @@ trait GenericSlot: Send + Sync {
     fn verify(&self, method: &str, failures: &mut Vec<String>);
     fn call_count(&self) -> usize;
     fn in_flight(&self) -> usize;
+    fn validate_reset(&self) -> Result<(), String>;
     fn reset_counts(&mut self);
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -32,6 +33,7 @@ struct TypedExpectation<A, R> {
     min: usize,
     max: usize,
     actual: usize,
+    repeatable: bool,
     sequence: Option<SequenceStep>,
     capture: Option<RecorderFn<A>>,
 }
@@ -120,13 +122,23 @@ impl<A: 'static, R: 'static> GenericSlot for TypedSlot<A, R> {
         self.in_flight
     }
 
+    fn validate_reset(&self) -> Result<(), String> {
+        if self
+            .expectations
+            .iter()
+            .any(|exp| !exp.repeatable || exp.sequence.is_some())
+        {
+            return Err("reset requires idle reusable unordered answers".into());
+        }
+        Ok(())
+    }
+
     fn reset_counts(&mut self) {
         self.failures.clear();
         for exp in &mut self.expectations {
             exp.actual = 0;
         }
         self.calls = 0;
-        self.started = false;
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -139,6 +151,7 @@ struct GenericState {
     slots: HashMap<(TypeId, TypeId), Box<dyn GenericSlot>>,
     unexpected: Vec<String>,
     total_calls: usize,
+    started: bool,
 }
 
 /// Thread-safe strict mock supporting generic method signatures keyed by `(Args, Return)`.
@@ -174,6 +187,7 @@ impl GenericMock {
             matcher: Arc::new(matcher),
             min: 1,
             max: 1,
+            repeatable: true,
             sequence: None,
             capture: None,
             _marker: std::marker::PhantomData,
@@ -185,6 +199,7 @@ impl GenericMock {
         let key = (TypeId::of::<A>(), TypeId::of::<R>());
         let (answer, capture) = {
             let mut state = self.state.lock().expect("generic mock lock poisoned");
+            state.started = true;
             state.total_calls += 1;
             let Some(slot_box) = state.slots.get_mut(&key) else {
                 let detail = format!(
@@ -307,6 +322,14 @@ impl GenericMock {
                 details: vec!["cannot reset generic mock counts while a call is in flight".into()],
             });
         }
+        for slot in state.slots.values() {
+            if let Err(detail) = slot.validate_reset() {
+                return Err(MockError {
+                    method: self.name.to_string(),
+                    details: vec![detail],
+                });
+            }
+        }
         state.unexpected.clear();
         state.total_calls = 0;
         for slot in state.slots.values_mut() {
@@ -335,6 +358,7 @@ pub struct GenericExpectationBuilder<'a, A: 'static, R: 'static> {
     matcher: MatcherFn<A>,
     min: usize,
     max: usize,
+    repeatable: bool,
     sequence: Option<CallSequence>,
     capture: Option<RecorderFn<A>>,
     _marker: std::marker::PhantomData<fn() -> R>,
@@ -416,7 +440,8 @@ impl<A: 'static, R: 'static> GenericExpectationBuilder<'_, A, R> {
     }
 
     /// Return `value` on a single matching call without requiring `R: Clone`.
-    pub fn returning_once(self, answer: impl FnOnce(A) -> R + Send + 'static) {
+    pub fn returning_once(mut self, answer: impl FnOnce(A) -> R + Send + 'static) {
+        self.repeatable = false;
         let cell = Mutex::new(Some(answer));
         self.returning(move |args| {
             let f = cell
@@ -429,10 +454,11 @@ impl<A: 'static, R: 'static> GenericExpectationBuilder<'_, A, R> {
     }
 
     /// Yield a sequence of values across consecutive matching calls.
-    pub fn returns_sequence(self, values: impl IntoIterator<Item = R>)
+    pub fn returns_sequence(mut self, values: impl IntoIterator<Item = R>)
     where
         R: Send + 'static,
     {
+        self.repeatable = false;
         let queue: Mutex<VecDeque<R>> = Mutex::new(values.into_iter().collect());
         self.returning(move |_| {
             queue
@@ -447,6 +473,7 @@ impl<A: 'static, R: 'static> GenericExpectationBuilder<'_, A, R> {
         let key = (TypeId::of::<A>(), TypeId::of::<R>());
         let mut state = self.mock.state.lock().expect("generic mock lock poisoned");
         let name = self.mock.name.clone();
+        let state_started = state.started;
         let slot_box = state
             .slots
             .entry(key)
@@ -456,17 +483,16 @@ impl<A: 'static, R: 'static> GenericExpectationBuilder<'_, A, R> {
             .downcast_mut::<TypedSlot<A, R>>()
             .expect("slot type matches key");
         assert!(
-            !slot.started,
+            !state_started && !slot.started,
             "cannot configure expectations on {} after calls have started",
             name
         );
         let sequence = self.sequence.map(|seq| {
-            let count = if self.min == self.max {
-                self.min
-            } else {
-                panic!("sequenced generic expectations require a fixed call count (.times(n))");
-            };
-            seq.register(format!("{}::{}", name, self.label), count)
+            assert!(
+                self.min == self.max && self.min > 0,
+                "sequenced generic expectations require a positive fixed call count (.times(n) with n > 0)"
+            );
+            seq.register(format!("{}::{}", name, self.label), self.min)
                 .unwrap_or_else(|e| panic!("{e}"))
         });
         slot.expectations.push(TypedExpectation {
@@ -476,8 +502,62 @@ impl<A: 'static, R: 'static> GenericExpectationBuilder<'_, A, R> {
             min: self.min,
             max: self.max,
             actual: 0,
+            repeatable: self.repeatable,
             sequence,
             capture: self.capture,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "positive fixed call count")]
+    fn sequenced_never_expectation_is_rejected() {
+        let seq = CallSequence::new("seq");
+        let mock = GenericMock::new("gen");
+        mock.expect::<u32, u32>("zero", |_| true)
+            .never()
+            .in_sequence(&seq)
+            .returns(0);
+    }
+
+    #[test]
+    fn reset_counts_rejects_non_repeatable_and_sequenced_and_keeps_started_guard() {
+        let once_mock = GenericMock::new("once");
+        once_mock
+            .expect::<u32, u32>("one", |_| true)
+            .returning_once(|x| x + 1);
+        assert_eq!(once_mock.call::<u32, u32>(1), 2);
+        assert!(once_mock.reset_counts().is_err());
+
+        let seq_val_mock = GenericMock::new("seq_vals");
+        seq_val_mock
+            .expect::<u32, u32>("two", |_| true)
+            .times(2)
+            .returns_sequence([10, 20]);
+        assert_eq!(seq_val_mock.call::<u32, u32>(1), 10);
+        assert!(seq_val_mock.reset_counts().is_err());
+
+        let seq = CallSequence::new("seq");
+        let ordered_mock = GenericMock::new("ordered");
+        ordered_mock
+            .expect::<u32, u32>("step", |_| true)
+            .in_sequence(&seq)
+            .returns(1);
+        assert_eq!(ordered_mock.call::<u32, u32>(1), 1);
+        assert!(ordered_mock.reset_counts().is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "after calls have started")]
+    fn cannot_configure_expectations_after_reset_or_other_type_call() {
+        let mock = GenericMock::new("gen");
+        mock.expect::<u32, u32>("u32", |_| true).returns(7);
+        assert_eq!(mock.call::<u32, u32>(1), 7);
+        mock.reset_counts().unwrap();
+        mock.expect::<String, usize>("str", |_| true).returns(0);
     }
 }

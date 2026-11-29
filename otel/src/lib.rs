@@ -728,12 +728,17 @@ struct SafeBlockingHttpClient {
 #[cfg(feature = "otlp-http")]
 impl SafeBlockingHttpClient {
     fn new(timeout: Option<Duration>, gzip: bool) -> Self {
+        let resolved_timeout = timeout.unwrap_or_else(|| {
+            std::env::var("OTEL_EXPORTER_OTLP_TIMEOUT")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(Duration::from_millis)
+                .unwrap_or_else(|| Duration::from_secs(10))
+        });
         let client = std::thread::spawn(move || {
-            let mut b = reqwest::blocking::Client::builder();
-            if let Some(t) = timeout {
-                b = b.timeout(t);
-            }
-            b.build()
+            reqwest::blocking::Client::builder()
+                .timeout(resolved_timeout)
+                .build()
                 .unwrap_or_else(|_| reqwest::blocking::Client::new())
         })
         .join()
@@ -873,8 +878,14 @@ pub struct InMemoryProfileExporter {
 
 #[cfg(feature = "testing")]
 impl InMemoryProfileExporter {
+    const MAX_PROFILES: usize = 256;
+
     pub fn push(&self, data: profiles::OtlpProfilesData) {
         if let Ok(mut guard) = self.items.lock() {
+            if guard.len() >= Self::MAX_PROFILES {
+                let overflow = guard.len() + 1 - Self::MAX_PROFILES;
+                guard.drain(0..overflow);
+            }
             guard.push(data);
         }
     }
@@ -985,7 +996,7 @@ mod tests {
 
     /// Globals are process-wide; serialize install/install_test.
     #[cfg(any(feature = "testing", feature = "otlp-grpc", feature = "otlp-http"))]
-    static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn config_builders_and_sampler_parsing() {

@@ -374,7 +374,12 @@ impl Snapshots {
         let deltas_lock = INLINE_LINE_DELTAS
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
         let mut deltas = deltas_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let delta = *deltas.get(&canonical).unwrap_or(&0);
+        let edits = deltas.entry(canonical.clone()).or_default();
+        let delta: isize = edits
+            .iter()
+            .filter(|(orig_line, _)| *orig_line < line)
+            .map(|(_, d)| *d)
+            .sum();
         let effective_line = (line as isize + delta).max(1) as usize;
         let source = fs::read_to_string(&canonical)?;
         let use_crlf = source.contains("\r\n");
@@ -402,7 +407,7 @@ impl Snapshots {
         updated.push_str(&replacement);
         updated.push_str(&source[literal_span.end..]);
         write_atomic_source(&canonical, updated.as_bytes())?;
-        *deltas.entry(canonical).or_insert(0) += new_lines - old_lines;
+        edits.push((line, new_lines - old_lines));
         Ok(())
     }
 
@@ -650,9 +655,10 @@ macro_rules! assert_inline_snapshot {
     }};
 }
 
-static INLINE_LINE_DELTAS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<PathBuf, isize>>,
-> = std::sync::OnceLock::new();
+type InlineDeltaMap = std::collections::HashMap<PathBuf, Vec<(u32, isize)>>;
+
+static INLINE_LINE_DELTAS: std::sync::OnceLock<std::sync::Mutex<InlineDeltaMap>> =
+    std::sync::OnceLock::new();
 static INLINE_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy)]
@@ -1100,4 +1106,54 @@ fn format_rust_string_literal(value: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_source_handles_out_of_order_multiline_updates_in_same_file() {
+        let seq = INLINE_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "airbug-snap-out-of-order-{}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let src_path = dir.join("reverse_order.rs");
+
+        let mut lines = Vec::new();
+        lines.push("fn top_and_bottom() {".to_string());
+        for i in 2..5 {
+            lines.push(format!("    let _pad_{i} = {i};"));
+        }
+        lines.push("    check_upper(\"old_upper\", &u);".to_string()); // line 5
+        for i in 6..20 {
+            lines.push(format!("    let _pad_{i} = {i};"));
+        }
+        lines.push("    check_lower(\"old_lower\", &l);".to_string()); // line 20
+        lines.push("}".to_string());
+        fs::write(&src_path, lines.join("\n") + "\n").unwrap();
+
+        let snaps = Snapshots::new(&dir).mode(UpdateMode::InlineSource);
+        // First update the lower snapshot at line 20 with a 4-line string (+3 line delta).
+        snaps
+            .inline_source(&src_path, 20, 5, "old_lower", "low_1\nlow_2\nlow_3\nlow_4")
+            .unwrap();
+        // Next update the upper snapshot at line 5 (must not be shifted by line 20's delta).
+        snaps
+            .inline_source(&src_path, 5, 5, "old_upper", "up_1\nup_2\nup_3")
+            .unwrap();
+
+        let updated = fs::read_to_string(&src_path).unwrap();
+        assert!(
+            updated.contains("r#\"up_1\nup_2\nup_3\"#"),
+            "upper snapshot not updated properly:\n{updated}"
+        );
+        assert!(
+            updated.contains("r#\"low_1\nlow_2\nlow_3\nlow_4\"#"),
+            "lower snapshot not updated properly:\n{updated}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

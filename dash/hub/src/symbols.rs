@@ -109,7 +109,8 @@ impl SymbolStore {
             sym.lines.sort_by_key(|l| l.offset);
         }
         std::fs::create_dir_all(&self.dir)?;
-        let safe = sanitize_filename(&map.debug_id);
+        let key = normalize_id(&map.debug_id);
+        let safe = sanitize_filename(&key);
         let path = self.dir.join(format!("{safe}.json"));
         let json = serde_json::to_vec_pretty(&map)?;
         std::fs::write(&path, json)?;
@@ -122,8 +123,28 @@ impl SymbolStore {
             symbol_count: map.symbols.len(),
         };
         let mut guard = self.maps.write().unwrap_or_else(|e| e.into_inner());
-        guard.insert(normalize_id(&map.debug_id), map);
+        guard.insert(key, map);
         Ok(summary)
+    }
+
+    /// Delete a debug symbol map by `debug_id` from memory and disk.
+    pub fn delete(&self, debug_id: &str) -> Result<bool> {
+        let key = normalize_id(debug_id);
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let removed_mem = {
+            let mut guard = self.maps.write().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&key).is_some()
+        };
+        let safe = sanitize_filename(&key);
+        let path = self.dir.join(format!("{safe}.json"));
+        let removed_disk = if path.is_file() {
+            std::fs::remove_file(&path).is_ok()
+        } else {
+            false
+        };
+        Ok(removed_mem || removed_disk)
     }
 
     /// Parse Breakpad `.sym` text and persist the resulting symbol table.
@@ -441,15 +462,28 @@ fn normalize_id(raw: &str) -> String {
 }
 
 fn sanitize_filename(raw: &str) -> String {
-    raw.chars()
+    let mut had_special = false;
+    let base: String = raw
+        .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
                 c
             } else {
+                had_special = true;
                 '_'
             }
         })
-        .collect()
+        .collect();
+    if had_special || base == "." || base == ".." {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for &b in raw.as_bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        format!("{}_{:016x}", base.trim_matches('.'), hash)
+    } else {
+        base
+    }
 }
 
 #[cfg(test)]
@@ -527,6 +561,50 @@ FUNC 1000 100 0 billing::process_payment
         assert_eq!(frame.lineno, Some(42));
         assert_eq!(frame.symbol_addr.as_deref(), Some("0x401000"));
         assert!(frame.in_app);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn distinct_special_char_debug_ids_do_not_collide_on_disk_and_delete_cleans_up() {
+        let dir = std::env::temp_dir().join(format!("airbug-sym-col-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        {
+            let store = SymbolStore::open(dir.clone()).unwrap();
+            store
+                .upload_json(DebugImageSymbolMap {
+                    debug_id: "A/B".into(),
+                    code_id: None,
+                    debug_file: Some("one.bin".into()),
+                    arch: None,
+                    symbols: vec![],
+                })
+                .unwrap();
+            store
+                .upload_json(DebugImageSymbolMap {
+                    debug_id: "A:B".into(),
+                    code_id: None,
+                    debug_file: Some("two.bin".into()),
+                    arch: None,
+                    symbols: vec![],
+                })
+                .unwrap();
+            assert_eq!(store.list().len(), 2);
+        }
+
+        let reopened = SymbolStore::open(dir.clone()).unwrap();
+        let listed = reopened.list();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|s| s.debug_id == "A/B"));
+        assert!(listed.iter().any(|s| s.debug_id == "A:B"));
+
+        assert!(reopened.delete("a/b").unwrap());
+        assert_eq!(reopened.list().len(), 1);
+
+        let reopened2 = SymbolStore::open(dir.clone()).unwrap();
+        assert_eq!(reopened2.list().len(), 1);
+        assert_eq!(reopened2.list()[0].debug_id, "A:B");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

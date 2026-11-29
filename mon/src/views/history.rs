@@ -113,8 +113,9 @@ impl HistoryView {
                 Range::Week,
                 Range::Month,
             ] {
-                if ui.selectable_label(self.range == r, r.label()).clicked() {
+                if ui.selectable_label(self.range == r, r.label()).clicked() && self.range != r {
                     self.range = r;
+                    self.reload();
                 }
             }
             ui.separator();

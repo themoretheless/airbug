@@ -278,7 +278,7 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        end_session_with_status(SessionStatus::Exited);
+        end_session();
         let _ = self.flush();
         if let Ok(mut slot) = client_slot().lock() {
             *slot = None;
@@ -330,9 +330,19 @@ pub fn start_session() {
     let _ = transport.send_session(&update);
 }
 
-/// End the active Release Health session with `SessionStatus::Exited`.
+/// End the active Release Health session with `SessionStatus::Exited` (preserving `SessionStatus::Crashed` if already crashed).
 pub fn end_session() {
-    end_session_with_status(SessionStatus::Exited);
+    let active = session_slot().lock().ok().and_then(|mut s| s.take());
+    let Some(mut active) = active else {
+        return;
+    };
+    if active.update.status != SessionStatus::Crashed {
+        active.update.status = SessionStatus::Exited;
+    }
+    active.update.duration_ms = Some(active.started_instant.elapsed().as_millis() as u64);
+    if let Some(transport) = with_client(|c| Arc::clone(&c.transport)) {
+        let _ = transport.send_session(&active.update);
+    }
 }
 
 /// End the active Release Health session with the given terminal `status`.
@@ -345,6 +355,24 @@ pub fn end_session_with_status(status: SessionStatus) {
     active.update.duration_ms = Some(active.started_instant.elapsed().as_millis() as u64);
     if let Some(transport) = with_client(|c| Arc::clone(&c.transport)) {
         let _ = transport.send_session(&active.update);
+    }
+}
+
+#[cfg(feature = "panic")]
+fn mark_session_crashed() {
+    let snapshot = if let Ok(mut slot) = session_slot().lock()
+        && let Some(active) = slot.as_mut()
+    {
+        active.update.status = SessionStatus::Crashed;
+        active.update.duration_ms = Some(active.started_instant.elapsed().as_millis() as u64);
+        Some(active.update.clone())
+    } else {
+        None
+    };
+    if let Some(session) = snapshot
+        && let Some(transport) = with_client(|c| Arc::clone(&c.transport))
+    {
+        let _ = transport.send_session(&session);
     }
 }
 
@@ -407,6 +435,9 @@ pub fn capture_message(message: impl AsRef<str>) -> Option<String> {
 
 /// Capture a plain message with severity.
 pub fn capture_message_with_level(message: impl AsRef<str>, level: Severity) -> Option<String> {
+    if matches!(level, Severity::Error | Severity::Fatal) {
+        record_session_error();
+    }
     let mut event = base_event(level);
     event.message = Some(message.as_ref().to_string());
     send_event(event)
@@ -905,7 +936,7 @@ fn install_panic_hook() {
                 }),
             });
             let _ = send_event(event);
-            end_session_with_status(SessionStatus::Crashed);
+            mark_session_crashed();
         }
         prev(info);
     }));
@@ -1306,6 +1337,18 @@ mod tests {
             assert_eq!(sessions[0].status, SessionStatus::Ok);
             assert_eq!(sessions[1].status, SessionStatus::Crashed);
             assert_eq!(sessions[1].errors, 1);
+
+            // Session remains active after caught panic for subsequent errors and final end_session.
+            let _ = capture_message_with_level("post-panic error", Severity::Error);
+            end_session();
+            let sessions = transport.sessions();
+            assert_eq!(
+                sessions.len(),
+                3,
+                "expected final end_session update preserving Crashed status: {sessions:?}"
+            );
+            assert_eq!(sessions[2].status, SessionStatus::Crashed);
+            assert_eq!(sessions[2].errors, 2);
         }
     }
 }

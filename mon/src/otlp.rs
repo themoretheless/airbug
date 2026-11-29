@@ -149,7 +149,49 @@ pub fn want_otlp(args: &[String]) -> bool {
 
 pub fn endpoint_from_args(args: &[String]) -> Option<String> {
     args.windows(2)
-        .find(|w| w[0] == "--otlp-endpoint")
+        .find(|w| {
+            w[0] == "--otlp-endpoint"
+                || (w[0] == "--otlp" && !w[1].is_empty() && !w[1].starts_with('-'))
+        })
         .map(|w| w[1].clone())
         .or_else(|| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_from_args_supports_otlp_and_otlp_endpoint() {
+        let args = vec![
+            "airbug-mon".to_string(),
+            "--otlp".to_string(),
+            "http://127.0.0.1:4318".to_string(),
+        ];
+        assert_eq!(
+            endpoint_from_args(&args),
+            Some("http://127.0.0.1:4318".to_string())
+        );
+
+        let args_with_flag = vec![
+            "airbug-mon".to_string(),
+            "--otlp".to_string(),
+            "--seconds".to_string(),
+            "5".to_string(),
+        ];
+        assert_eq!(
+            endpoint_from_args(&args_with_flag),
+            std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok()
+        );
+
+        let args_explicit = vec![
+            "airbug-mon".to_string(),
+            "--otlp-endpoint".to_string(),
+            "http://127.0.0.1:4318".to_string(),
+        ];
+        assert_eq!(
+            endpoint_from_args(&args_explicit),
+            Some("http://127.0.0.1:4318".to_string())
+        );
+    }
 }

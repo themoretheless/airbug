@@ -141,7 +141,7 @@ export async function refresh() {
 
 async function act(id, action) {
   try {
-    await post(`issues/${enc(id)}/${action}`);
+    await post(`issues/${enc(id)}/${enc(action)}`, {});
   } catch {
     toast("action failed");
     return;
@@ -181,14 +181,19 @@ function renderFrameSource(f) {
 }
 
 function renderStacktrace(ev) {
-  const exList = (ev && ev.exceptions) || [];
+  const exList = (ev && Array.isArray(ev.exceptions) && ev.exceptions.length)
+    ? ev.exceptions
+    : (ev && ev.exception ? [ev.exception] : []);
   if (!exList.length) return `<div class="muted">No exception stacktrace attached to this event.</div>`;
   return exList.map(ex => {
-    const allFrames = ex.frames || [];
+    const allFrames = Array.isArray(ex.frames)
+      ? ex.frames
+      : ((ex.stacktrace && Array.isArray(ex.stacktrace.frames)) ? ex.stacktrace.frames : []);
     const hasInApp = allFrames.some(f => f.in_app);
     const frames = (!showAllFrames && hasInApp) ? allFrames.filter(f => f.in_app) : allFrames;
     const frameHtml = frames.map(f => {
-      const loc = [f.file, f.lineno, f.colno].filter(x => x != null && x !== "").join(":");
+      const file = f.rel_path || f.filename || f.file;
+      const loc = [file, f.lineno, f.colno].filter(x => x != null && x !== "").join(":");
       return `<div class="stack-frame${f.in_app ? " in-app" : ""}">
         <div class="stack-frame-head">
           <span class="fn"><code>${escapeHtml(f.function || "<unknown>")}</code></span>
@@ -200,7 +205,7 @@ function renderStacktrace(ev) {
     }).join("");
     return `<div class="issue-sec">
       <div class="issue-sec-head">
-        <span><strong>${escapeHtml(ex.ty || "Error")}</strong>: ${escapeHtml(ex.value || "")}</span>
+        <span><strong>${escapeHtml(ex.ty || ex.type || "Error")}</strong>: ${escapeHtml(ex.value || "")}</span>
         ${hasInApp ? `<button type="button" class="mini-btn" data-toggle-frames="1">${showAllFrames ? "In-App only" : `All frames (${allFrames.length})`}</button>` : ""}
       </div>
       <div class="stack-list">${frameHtml}</div>
@@ -227,7 +232,10 @@ function renderBreadcrumbs(ev) {
 }
 
 function renderTagsAndSparkline(issue) {
-  const dists = issue.tag_distributions || [];
+  const rawDists = issue.tag_distributions || {};
+  const dists = Array.isArray(rawDists)
+    ? rawDists
+    : Object.entries(rawDists).map(([key, values]) => ({ key, values: Array.isArray(values) ? values : [] }));
   const buckets = issue.activity_buckets || [];
   const maxBucket = Math.max(1, ...buckets.map(b => b.count || 0));
   const spark = buckets.length

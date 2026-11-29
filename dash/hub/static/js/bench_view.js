@@ -1196,10 +1196,12 @@ export function createBenchExplorer(host, callbacks = {}) {
           `"${it.id.replace(/"/g, '""')}",${it.engine},${it.stats.median},${it.stats.mean},${it.stats.p95},${it.stats.cvPct.toFixed(2)},${it.throughput || ""},${it.stats.count},${it.processes}`
         ).join("\n");
         const blob = new Blob([hdr + body], { type: "text/csv" });
+        const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
+        a.href = url;
         a.download = `bench-${(state.runMeta && state.runMeta.run_id) || "export"}.csv`;
         a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
       };
     }
   }
@@ -1210,7 +1212,7 @@ export function createBenchExplorer(host, callbacks = {}) {
       part("stage").innerHTML = `<p class="now-quiet">Report HTML will appear once the run finishes.</p>`;
       return;
     }
-    part("stage").innerHTML = `<iframe class="bx-report-frame" src="${escapeAttr(meta.files + "report.html")}" title="Offline bench report"></iframe>`;
+    part("stage").innerHTML = `<iframe class="bx-report-frame" sandbox="allow-scripts allow-popups allow-downloads" src="${escapeAttr(meta.files + "report.html")}" title="Offline bench report"></iframe>`;
     const frame = part("stage").querySelector("iframe");
     frame.addEventListener("load", () => {
       try {

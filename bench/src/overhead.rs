@@ -138,8 +138,8 @@ pub fn measure_locality_stride(buffer_bytes: usize, stride_bytes: usize) -> Loca
     let mut sum = 0usize;
     let t0 = Instant::now();
     for _ in 0..steps {
-        sum = sum.wrapping_add(unsafe { *buf.get_unchecked(idx) });
-        idx = (idx + stride_words) % words;
+        sum = sum.wrapping_add(buf[idx]);
+        idx = idx.wrapping_add(stride_words) % words;
     }
     black_box(sum);
     let ns = t0.elapsed().as_nanos();

@@ -434,35 +434,87 @@ pub fn export_profiles_http(
             format!("{base}/v1development/profiles")
         };
 
-        // Run reqwest::blocking::Client on a dedicated OS thread so calling export_profiles_http
-        // from inside an async Tokio runtime never panics on nested runtime drop.
-        std::thread::scope(|s| {
-            s.spawn(move || -> Result<(), TelemetryError> {
-                let client = reqwest::blocking::Client::builder()
-                    .timeout(std::time::Duration::from_secs(10))
-                    .build()
-                    .map_err(|e| TelemetryError::Config(format!("http client: {e}")))?;
-                let mut req = client.post(&url).header("Content-Type", content_type);
-                if gzip {
-                    req = req.header("Content-Encoding", "gzip");
-                }
-                let resp = req.body(body).send().map_err(|e| {
-                    TelemetryError::Config(format!("profiles export POST {url}: {e}"))
-                })?;
-                if !resp.status().is_success() {
-                    return Err(TelemetryError::Config(format!(
-                        "profiles export POST {url} returned HTTP {}",
-                        resp.status()
-                    )));
-                }
-                Ok(())
-            })
-            .join()
-            .unwrap_or_else(|_| {
-                Err(TelemetryError::Config(
-                    "profiles export thread panicked".into(),
-                ))
-            })
-        })
+        send_profiles_http_pooled(url, content_type, gzip, body)
     }
+}
+
+#[cfg(feature = "otlp-http")]
+struct ProfilesHttpRequest {
+    url: String,
+    content_type: &'static str,
+    gzip: bool,
+    body: Vec<u8>,
+    reply: std::sync::mpsc::SyncSender<Result<(), TelemetryError>>,
+}
+
+#[cfg(feature = "otlp-http")]
+fn send_profiles_http_pooled(
+    url: String,
+    content_type: &'static str,
+    gzip: bool,
+    body: Vec<u8>,
+) -> Result<(), TelemetryError> {
+    use std::sync::{Mutex, OnceLock, mpsc};
+
+    static WORKER: OnceLock<Mutex<mpsc::Sender<ProfilesHttpRequest>>> = OnceLock::new();
+
+    let tx_mutex = WORKER.get_or_init(|| {
+        let (req_tx, req_rx) = mpsc::channel::<ProfilesHttpRequest>();
+        let _ = std::thread::Builder::new()
+            .name("airbug-otel-profiles-http".into())
+            .spawn(move || {
+                let timeout = std::env::var("OTEL_EXPORTER_OTLP_TIMEOUT")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .map(std::time::Duration::from_millis)
+                    .unwrap_or_else(|| std::time::Duration::from_secs(10));
+                let client = reqwest::blocking::Client::builder()
+                    .timeout(timeout)
+                    .build()
+                    .unwrap_or_else(|_| reqwest::blocking::Client::new());
+
+                while let Ok(ProfilesHttpRequest {
+                    url,
+                    content_type,
+                    gzip,
+                    body,
+                    reply,
+                }) = req_rx.recv()
+                {
+                    let mut req = client.post(&url).header("Content-Type", content_type);
+                    if gzip {
+                        req = req.header("Content-Encoding", "gzip");
+                    }
+                    let res = match req.body(body).send() {
+                        Ok(resp) if resp.status().is_success() => Ok(()),
+                        Ok(resp) => Err(TelemetryError::Config(format!(
+                            "profiles export POST {url} returned HTTP {}",
+                            resp.status()
+                        ))),
+                        Err(e) => Err(TelemetryError::Config(format!(
+                            "profiles export POST {url}: {e}"
+                        ))),
+                    };
+                    let _ = reply.send(res);
+                }
+            });
+        Mutex::new(req_tx)
+    });
+
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    let tx = tx_mutex
+        .lock()
+        .map_err(|_| TelemetryError::Config("profiles HTTP worker lock poisoned".into()))?
+        .clone();
+    tx.send(ProfilesHttpRequest {
+        url,
+        content_type,
+        gzip,
+        body,
+        reply: reply_tx,
+    })
+    .map_err(|e| TelemetryError::Config(format!("profiles HTTP worker closed: {e}")))?;
+    reply_rx
+        .recv()
+        .map_err(|e| TelemetryError::Config(format!("profiles HTTP worker recv failed: {e}")))?
 }

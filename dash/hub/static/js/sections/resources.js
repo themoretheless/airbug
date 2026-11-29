@@ -13,17 +13,19 @@ let selectedName = null;
 let inspectorTab = "console";
 
 function stateBadge(state) {
-  const s = String(state || "Unknown");
-  const cls = s === "Running" ? "running"
-    : (s === "Failed" || s === "Exited") ? "failed"
-    : s === "Starting" ? "starting" : "stopped";
-  return `<span class="res-badge state-${escapeAttr(cls)}">${escapeHtml(s)}</span>`;
+  const label = String(state || "unknown");
+  const s = label.toLowerCase();
+  const cls = s === "running" ? "running"
+    : (s === "failed" || s === "exited") ? "failed"
+    : s === "starting" ? "starting" : "stopped";
+  return `<span class="res-badge state-${escapeAttr(cls)}">${escapeHtml(label)}</span>`;
 }
 
 function healthBadge(health) {
-  const h = String(health || "Unknown");
-  const cls = h === "Healthy" ? "healthy" : h === "Unhealthy" ? "unhealthy" : "unknown";
-  return `<span class="res-badge health-${escapeAttr(cls)}">${escapeHtml(h)}</span>`;
+  const label = String(health || "unknown");
+  const h = label.toLowerCase();
+  const cls = h === "healthy" ? "healthy" : h === "unhealthy" ? "unhealthy" : "unknown";
+  return `<span class="res-badge health-${escapeAttr(cls)}">${escapeHtml(label)}</span>`;
 }
 
 function renderEndpoints(endpoints) {
@@ -49,9 +51,10 @@ function renderRow(r) {
     ? `<div class="res-sub bad">exit ${escapeHtml(String(r.exit_code))}</div>`
     : "";
 
+  const isManaged = Boolean(r.controllable || r.managed);
   const actions = [];
-  if (r.managed) {
-    if (r.state === "Running") {
+  if (isManaged) {
+    if (String(r.state || "").toLowerCase() === "running") {
       actions.push(`<button type="button" class="mini-btn" data-res-act="restart" data-res="${escapeAttr(r.name)}">Restart</button>`);
       actions.push(`<button type="button" class="mini-btn" data-res-act="stop" data-res="${escapeAttr(r.name)}">Stop</button>`);
     } else {
@@ -67,10 +70,12 @@ function renderRow(r) {
     <a href="#/issues" title="View issues">Issues</a>
   </div>`;
 
+  const sourceLabel = r.source || (isManaged ? "stack.json" : (r.builtin ? "built-in" : "discovered"));
+
   return `<tr class="res-row${active}" data-res-row="${escapeAttr(r.name)}">
     <td>
       <div class="res-name"><strong>${escapeHtml(r.name)}</strong>
-        <span class="res-source">${escapeHtml(r.source || (r.managed ? "stack.json" : "built-in"))}</span>
+        <span class="res-source">${escapeHtml(sourceLabel)}</span>
       </div>
       ${deps}${exitNote}
     </td>
@@ -87,13 +92,18 @@ export async function refresh() {
   const data = await getJson("resources");
   cached = data;
   const list = data.resources || [];
-  const unhealthy = list.filter(r => r.state === "Failed" || r.health === "Unhealthy").length;
-  const running = list.filter(r => r.state === "Running").length;
+  const unhealthy = list.filter(r => {
+    const s = String(r.state || "").toLowerCase();
+    const h = String(r.health || "").toLowerCase();
+    return s === "failed" || h === "unhealthy";
+  }).length;
+  const running = list.filter(r => String(r.state || "").toLowerCase() === "running").length;
   setBadge("resources", unhealthy ? `${unhealthy}!` : (running ? String(running) : ""));
 
   const metaEl = $("resources-meta");
   if (metaEl) {
-    const stackInfo = data.stack_exists
+    const hasStack = Boolean(data.stack_file || data.stack_exists);
+    const stackInfo = hasStack
       ? `stack: ${data.stack_file}`
       : `no .airbug/stack.json (showing built-in & discovered resources)`;
     metaEl.textContent = `${running}/${list.length} running · ${stackInfo}`;
@@ -177,14 +187,16 @@ async function renderInspector() {
   }
   el.hidden = false;
 
+  const envMap = res.masked_env || res.env || {};
+  let logs = [];
   let bodyHtml = "";
   if (inspectorTab === "console") {
     const logsData = await getJson(`resources/${enc(res.name)}/logs`, { tail: 400 }).catch(() => ({ lines: [] }));
-    const lines = logsData.lines || [];
-    if (!lines.length) {
+    logs = logsData.lines || [];
+    if (!logs.length) {
       bodyHtml = `<div class="res-console-empty">No captured stdout/stderr lines for <code>${escapeHtml(res.name)}</code> yet.</div>`;
     } else {
-      bodyHtml = `<div class="res-console">${lines.map(l =>
+      bodyHtml = `<div class="res-console">${logs.map(l =>
         `<div class="res-line ${l.stream === "stderr" ? "stderr" : "stdout"}">
           <span class="res-ts">${escapeHtml(formatTime({ time_ms: l.time_ms }))}</span>
           <span class="res-stream">${escapeHtml(l.stream)}</span>
@@ -193,7 +205,7 @@ async function renderInspector() {
       ).join("")}</div>`;
     }
   } else {
-    const envEntries = Object.entries(res.env || {});
+    const envEntries = Object.entries(envMap);
     bodyHtml = `<table class="res-env-table">
       <thead><tr><th>Variable</th><th>Value (secrets masked)</th><th></th></tr></thead>
       <tbody>
@@ -206,15 +218,17 @@ async function renderInspector() {
     </table>`;
   }
 
+  const logCount = res.log_count ?? res.log_lines ?? logs.length;
+
   el.innerHTML = `<div class="res-insp-head">
     <div>
       <strong>${escapeHtml(res.name)}</strong>
       ${stateBadge(res.state)} ${healthBadge(res.health)}
-      <span class="muted">(${escapeHtml(String(res.log_lines || 0))} console lines)</span>
+      <span class="muted">(${escapeHtml(String(logCount))} console lines)</span>
     </div>
     <div class="viz-picker">
       <button type="button" class="${inspectorTab === "console" ? "on" : ""}" data-insp-tab="console">Console (stdout/stderr)</button>
-      <button type="button" class="${inspectorTab === "env" ? "on" : ""}" data-insp-tab="env">Environment &amp; Service Discovery (${Object.keys(res.env || {}).length})</button>
+      <button type="button" class="${inspectorTab === "env" ? "on" : ""}" data-insp-tab="env">Environment &amp; Service Discovery (${Object.keys(envMap).length})</button>
       <button type="button" data-insp-close="1">Close ×</button>
     </div>
   </div>

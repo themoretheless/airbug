@@ -11,6 +11,8 @@ on:
       - 'airbug-otel-v*'
       - 'airbug-mon-v*'
       - 'airbug-hub-v*'
+      - 'airbug-run-v*'
+      - 'airbug-containers-v*'
 
 permissions:
   contents: write

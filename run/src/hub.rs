@@ -47,6 +47,15 @@ pub fn probe(port: u16, root: &Path) -> Probe {
     if stream.write_all(request.as_bytes()).is_err() || stream.read_to_string(&mut text).is_err() {
         return Probe::Absent;
     }
+    let status_ok = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .is_some_and(|code| (200..300).contains(&code));
+    if !status_ok {
+        return Probe::Absent;
+    }
     let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
     let hub_root = serde_json::from_str::<serde_json::Value>(body)
         .ok()
@@ -70,5 +79,21 @@ mod tests {
         drop(free);
         assert!(matches!(probe(port, Path::new(".")), Probe::Absent));
         assert_eq!(run_url(8790, "abc"), "http://127.0.0.1:8790/#/run/abc");
+    }
+
+    #[test]
+    fn non_2xx_http_status_is_treated_as_absent_even_with_json_root_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut req = [0u8; 256];
+                let _ = conn.read(&mut req);
+                let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{\"root\":\".\"}";
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        assert!(matches!(probe(port, Path::new(".")), Probe::Absent));
+        let _ = handle.join();
     }
 }

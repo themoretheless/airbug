@@ -404,6 +404,11 @@ impl ResourceManager {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let mut child = cmd
             .spawn()
@@ -462,6 +467,10 @@ impl ResourceManager {
                 stop_runtime_locked(rt);
             }
         }
+    }
+
+    pub fn shutdown_all(&self) {
+        self.stop_all();
     }
 
     pub fn logs(&self, name: &str, tail: usize) -> Result<Value> {
@@ -644,8 +653,25 @@ fn push_log(buf: &Arc<Mutex<VecDeque<ConsoleLine>>>, stream: &str, line: String)
     }
 }
 
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 0
+    {
+        unsafe {
+            let _ = kill(-pgid, SIGKILL);
+        }
+    }
+}
+
 fn stop_runtime_locked(rt: &mut ManagedRuntime) {
     if let Some(mut child) = rt.child.take() {
+        #[cfg(unix)]
+        kill_process_group(child.id());
         let _ = child.kill();
         let status = child.wait().ok();
         rt.exit_code = status.and_then(|s| s.code());

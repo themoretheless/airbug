@@ -209,7 +209,7 @@ fn serve_status_ingest_issues() {
         port,
         "POST",
         &format!("/api/v1/issues/{issue_id}/resolve"),
-        None,
+        Some("{}"),
     );
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("resolved"), "{body}");
@@ -218,7 +218,7 @@ fn serve_status_ingest_issues() {
         port,
         "POST",
         &format!("/api/v1/issues/{issue_id}/ignore"),
-        None,
+        Some("{}"),
     );
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("ignored"), "{body}");
@@ -227,19 +227,19 @@ fn serve_status_ingest_issues() {
         port,
         "POST",
         &format!("/api/v1/issues/{issue_id}/reopen"),
-        None,
+        Some("{}"),
     );
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("unresolved"), "{body}");
 
-    let (st, _) = http(port, "POST", "/api/v1/issues/ISSUE-999/resolve", None);
+    let (st, _) = http(port, "POST", "/api/v1/issues/ISSUE-999/resolve", Some("{}"));
     assert_eq!(st, 404);
 
     let (st, body) = http(
         port,
         "POST",
         &format!("/api/v1/issues/{issue_id}/nope"),
-        None,
+        Some("{}"),
     );
     assert_eq!(st, 400, "{body}");
 
