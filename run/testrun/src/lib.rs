@@ -485,6 +485,22 @@ impl Store {
     }
 }
 
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 0
+    {
+        // SAFETY: `child` was spawned with `process_group(0)` and has not been reaped yet.
+        unsafe {
+            kill(-pgid, SIGKILL);
+        }
+    }
+}
+
 /// Run cargo with stdout+stderr merged into one pipe (so `Running …` precedes its tests) and
 /// feed every line to `on_line(Some(line))`; `on_line(None)` is a periodic tick.
 fn stream(
@@ -516,14 +532,18 @@ fn stream(
     });
     let mut exited: Option<(ExitStatus, Instant)> = None;
     loop {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            if exited.is_none() {
+                #[cfg(unix)]
+                kill_process_group(child.id());
+                let _ = child.kill();
+            }
+            break;
+        }
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => on_line(Some(line.as_str())),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 on_line(None);
-                if INTERRUPTED.load(Ordering::SeqCst) {
-                    let _ = child.kill();
-                    break;
-                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -558,6 +578,11 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     for (key, value) in env_vars {
         command.env(key, value);
     }

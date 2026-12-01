@@ -20,6 +20,7 @@ use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 const DEFAULT_SUBSCRIBER_CAPACITY: usize = 128;
+const MAX_SUBSCRIBERS: usize = 64;
 const RECENT_HISTORY_LIMIT: usize = 200;
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -81,6 +82,9 @@ impl StreamHub {
     pub fn subscribe(&self) -> mpsc::Receiver<StreamEvent> {
         let (tx, rx) = mpsc::sync_channel(DEFAULT_SUBSCRIBER_CAPACITY);
         if let Ok(mut subs) = self.subscribers.lock() {
+            while subs.len() >= MAX_SUBSCRIBERS {
+                subs.remove(0);
+            }
             subs.push(tx);
         }
         rx
@@ -649,5 +653,20 @@ mod tests {
         assert_eq!(data2, vec![0x03, 0xE8]);
 
         client.join().unwrap();
+    }
+
+    #[test]
+    fn stream_hub_caps_active_subscribers_at_max_limit() {
+        let hub = StreamHub::new();
+        let mut receivers = Vec::new();
+        for _ in 0..(MAX_SUBSCRIBERS + 10) {
+            receivers.push(hub.subscribe());
+        }
+        let snap = hub.snapshot(1);
+        assert_eq!(snap["active_subscribers"], MAX_SUBSCRIBERS);
+        // Oldest receivers were evicted and observe channel disconnection.
+        assert!(receivers[0].try_recv().is_err());
+        hub.publish("ping", json!({}));
+        assert!(receivers.last().unwrap().try_recv().is_ok());
     }
 }

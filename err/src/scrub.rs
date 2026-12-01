@@ -1140,9 +1140,7 @@ fn match_wildcard_at(s: &str, start: usize, parts: &[&str]) -> Option<usize> {
     for (idx, part) in parts.iter().enumerate().skip(1) {
         if part.is_empty() {
             if idx + 1 == parts.len() {
-                while cur < s.len() && !s.as_bytes()[cur].is_ascii_whitespace() {
-                    cur += 1;
-                }
+                cur += s[cur..].find(char::is_whitespace).unwrap_or(s.len() - cur);
             }
             continue;
         }
@@ -1167,5 +1165,9 @@ mod tests {
         });
         assert_eq!(scrubber.scrub_str("hello world"), "[REDACTED] [REDACTED]");
         assert_eq!(scrubber.scrub_str("привет мир"), "[REDACTED] [REDACTED]");
+        assert_eq!(
+            scrubber.scrub_str("INTERNAL-42\u{00A0}next"),
+            "[REDACTED]\u{00A0}[REDACTED]"
+        );
     }
 }

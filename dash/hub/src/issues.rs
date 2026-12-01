@@ -861,6 +861,11 @@ fn safe_resolve_inside_root(canon_root: &Path, raw_file: &str) -> Option<(PathBu
 
 /// Resolve git blame / log suspect commit for the top in-app frame inside `root`.
 pub fn resolve_suspect_commit(root: &Path, event: &Value) -> Option<SuspectCommit> {
+    type CacheKey = (PathBuf, String, u32);
+    static SUSPECT_CACHE: std::sync::OnceLock<Mutex<BTreeMap<CacheKey, Option<SuspectCommit>>>> =
+        std::sync::OnceLock::new();
+    const MAX_SUSPECT_CACHE: usize = 512;
+
     let canon_root = root.canonicalize().ok()?;
     let frames = event
         .pointer("/exception/stacktrace/frames")
@@ -879,6 +884,13 @@ pub fn resolve_suspect_commit(root: &Path, event: &Value) -> Option<SuspectCommi
         }
     }
     let (rel_path, lineno) = target?;
+    let cache_key = (canon_root.clone(), rel_path.clone(), lineno);
+    let cache = SUSPECT_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&cache_key)
+    {
+        return cached.clone();
+    }
 
     let range_arg = format!("-L{lineno},{lineno}:{rel_path}");
     let out = Command::new("git")
@@ -912,31 +924,41 @@ pub fn resolve_suspect_commit(root: &Path, event: &Value) -> Option<SuspectCommi
                 .output()
                 .ok()
                 .filter(|o| o.status.success() && !o.stdout.is_empty())
-        })?;
+        });
 
-    let first_line = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()?
-        .trim()
-        .to_string();
-    let mut parts = first_line.splitn(6, '|');
-    let commit = parts.next()?.to_string();
-    let short = parts.next()?.to_string();
-    let author = parts.next()?.to_string();
-    let email = parts.next()?.to_string();
-    let subject = parts.next()?.to_string();
-    let timestamp = parts.next()?.parse::<i64>().unwrap_or(0);
+    let resolved = out.and_then(|out| {
+        let first_line = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()?
+            .trim()
+            .to_string();
+        let mut parts = first_line.splitn(6, '|');
+        let commit = parts.next()?.to_string();
+        let short = parts.next()?.to_string();
+        let author = parts.next()?.to_string();
+        let email = parts.next()?.to_string();
+        let subject = parts.next()?.to_string();
+        let timestamp = parts.next()?.parse::<i64>().unwrap_or(0);
 
-    Some(SuspectCommit {
-        commit,
-        short,
-        author,
-        email,
-        subject,
-        timestamp,
-        file: rel_path,
-        lineno,
-    })
+        Some(SuspectCommit {
+            commit,
+            short,
+            author,
+            email,
+            subject,
+            timestamp,
+            file: rel_path,
+            lineno,
+        })
+    });
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_SUSPECT_CACHE {
+            guard.clear();
+        }
+        guard.insert(cache_key, resolved.clone());
+    }
+    resolved
 }
 
 fn compute_tag_distributions(events: &[Value]) -> BTreeMap<String, Vec<TagValueBucket>> {

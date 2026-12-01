@@ -376,7 +376,7 @@ impl SpscRing {
 ///
 /// Payload bytes are stored across an array of `AtomicU64` words so concurrent optimistic reads
 /// and exclusive writes perform only atomic memory accesses (zero data-race UB in the Rust/LLVM
-/// memory model).
+/// memory model). Payloads must not contain uninitialized padding bytes.
 pub struct SeqLock<T: Copy> {
     seq: AtomicU64,
     slots: Box<[AtomicU64]>,
@@ -395,42 +395,37 @@ impl<T: Copy> SeqLock<T> {
         if byte_len == 0 {
             return;
         }
-        let mut raw = vec![0u64; slots.len()];
-        // SAFETY: `raw` has at least `size_of::<T>()` bytes (`WORDS * 8 >= byte_len`), and both
-        // pointers are valid for `byte_len` bytes.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                (value as *const T).cast::<u8>(),
-                raw.as_mut_ptr().cast::<u8>(),
-                byte_len,
-            );
-        }
-        for (slot, word) in slots.iter().zip(raw) {
-            slot.store(word, Relaxed);
+        let src = (value as *const T).cast::<u8>();
+        for (i, slot) in slots.iter().enumerate() {
+            let base = i * 8;
+            let len = (byte_len - base).min(8);
+            let mut word_bytes = [0u8; 8];
+            // SAFETY: `base + len <= byte_len == size_of::<T>()`, so `src.add(base)` is valid for
+            // `len` bytes and `word_bytes` has capacity 8 >= `len`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(src.add(base), word_bytes.as_mut_ptr(), len);
+            }
+            slot.store(u64::from_ne_bytes(word_bytes), Relaxed);
         }
     }
 
-    fn decode_words(slots: &[AtomicU64]) -> T {
+    fn read_snapshot(slots: &[AtomicU64]) -> MaybeUninit<T> {
         let byte_len = std::mem::size_of::<T>();
-        let mut out = MaybeUninit::<T>::zeroed();
+        let mut out = MaybeUninit::<T>::uninit();
         if byte_len > 0 {
-            let mut raw = vec![0u64; slots.len()];
-            for (dst, slot) in raw.iter_mut().zip(slots) {
-                *dst = slot.load(Relaxed);
-            }
-            // SAFETY: `raw` contains `slots.len() * 8 >= byte_len` initialized bytes and `out`
-            // has `byte_len` writable bytes.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    raw.as_ptr().cast::<u8>(),
-                    out.as_mut_ptr().cast::<u8>(),
-                    byte_len,
-                );
+            let dst = out.as_mut_ptr().cast::<u8>();
+            for (i, slot) in slots.iter().enumerate() {
+                let base = i * 8;
+                let len = (byte_len - base).min(8);
+                let word_bytes = slot.load(Relaxed).to_ne_bytes();
+                // SAFETY: `base + len <= byte_len == size_of::<T>()`, so `dst.add(base)` is valid
+                // for `len` writable bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(word_bytes.as_ptr(), dst.add(base), len);
+                }
             }
         }
-        // SAFETY: `out` was zero-initialized and overwritten with the atomic word snapshot of a
-        // valid `T` (checked by the caller's sequence match before or at return).
-        unsafe { out.assume_init() }
+        out
     }
 
     pub fn new(initial: T) -> Self {
@@ -471,12 +466,16 @@ impl<T: Copy> SeqLock<T> {
                 std::hint::spin_loop();
                 continue;
             }
-            let val = Self::decode_words(&self.slots);
+            let snapshot = Self::read_snapshot(&self.slots);
             std::sync::atomic::fence(Acquire);
             let s2 = self.seq.load(Relaxed);
             if s1 == s2 {
-                return val;
+                // SAFETY: `s1 == s2` and `s1` is even, so `snapshot` was read atomically from a
+                // complete, consistent write (or `new`) of a valid `T` — torn reads are never
+                // materialized as `T`.
+                return unsafe { snapshot.assume_init() };
             }
+            std::hint::spin_loop();
         }
     }
 }
@@ -619,4 +618,38 @@ pub fn kernel_striped_counter(iters: usize) -> u64 {
         sc.add(i, 1);
     }
     sc.sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU64;
+    use std::sync::Arc;
+
+    #[test]
+    fn seqlock_handles_zst_and_concurrent_niche_types() {
+        let zst = SeqLock::new(());
+        zst.write(());
+        assert_eq!(zst.read(), ());
+
+        let lock = Arc::new(SeqLock::new((
+            NonZeroU64::new(1).unwrap(),
+            NonZeroU64::new(1).unwrap(),
+        )));
+        let writer = Arc::clone(&lock);
+        let handle = std::thread::spawn(move || {
+            for i in 2..=256u64 {
+                let nz = NonZeroU64::new(i).unwrap();
+                writer.write((nz, nz));
+            }
+        });
+        for _ in 0..256 {
+            let (a, b) = lock.read();
+            assert_eq!(a, b);
+        }
+        handle.join().unwrap();
+        let (a, b) = lock.read();
+        assert_eq!(a.get(), 256);
+        assert_eq!(b.get(), 256);
+    }
 }

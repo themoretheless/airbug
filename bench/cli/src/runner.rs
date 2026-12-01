@@ -108,30 +108,65 @@ impl ChildGuard {
         }
     }
     fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        if self.reaped {
+            return Ok(None);
+        }
         #[cfg(unix)]
-        if !self.reaped && !self.group_signaled {
-            // SAFETY: `waitid` with `WNOWAIT | WNOHANG` peeks exit state without reaping the
-            // child, keeping the PID reserved until `self.child.try_wait()` reaps it below.
-            unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                let rc = libc::waitid(
-                    libc::P_PID,
-                    self.child.id() as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                );
-                if rc == 0 && info.si_pid() != 0 {
-                    self.signal_group_once();
+        {
+            if !self.group_signaled {
+                // SAFETY: `waitid` with `WNOWAIT | WNOHANG` peeks exit state without reaping the
+                // child, keeping the PID reserved until `self.child.try_wait()` reaps it below.
+                // If the child has not exited yet (`si_pid() == 0`), return `Ok(None)` immediately
+                // so `self.child.try_wait()` can never race ahead and reap the PID before
+                // `signal_group_once()`.
+                let exited = loop {
+                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                    let rc = unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            self.child.id() as libc::id_t,
+                            &mut info,
+                            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                        )
+                    };
+                    if rc == 0 {
+                        // SAFETY: `waitid` succeeded and populated `info`.
+                        break unsafe { info.si_pid() != 0 };
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if err.raw_os_error() == Some(libc::ENOSYS) {
+                        // Kernel/sandbox without `waitid`: fall back to `try_wait` without
+                        // signaling after reap.
+                        let status = self.child.try_wait()?;
+                        if status.is_some() {
+                            self.reaped = true;
+                        }
+                        return Ok(status);
+                    }
+                    return Err(err);
+                };
+                if !exited {
+                    return Ok(None);
                 }
+                self.signal_group_once();
             }
+            let status = self.child.try_wait()?;
+            if status.is_some() {
+                self.reaped = true;
+            }
+            Ok(status)
         }
-        let status = self.child.try_wait()?;
-        if status.is_some() {
-            #[cfg(unix)]
-            self.signal_group_once();
-            self.reaped = true;
+        #[cfg(not(unix))]
+        {
+            let status = self.child.try_wait()?;
+            if status.is_some() {
+                self.reaped = true;
+            }
+            Ok(status)
         }
-        Ok(status)
     }
 }
 impl Drop for ChildGuard {

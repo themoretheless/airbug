@@ -8,6 +8,11 @@ const RAW_RETENTION_SECS: i64 = 24 * 3600;
 const AGG_RETENTION_SECS: i64 = 30 * 24 * 3600;
 
 pub fn default_db_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("AIRBUG_MON_DB")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     Path::new(&home).join(".local/share/airbug-mon/airbug-mon.db")
 }
@@ -233,7 +238,10 @@ impl Storage {
     }
 }
 
-pub fn run_db_writer(rx: crossbeam_channel::Receiver<Vec<Sample>>, mut storage: Storage) {
+pub fn run_db_writer(
+    rx: crossbeam_channel::Receiver<Vec<Sample>>,
+    mut storage: Storage,
+) -> rusqlite::Result<i64> {
     let mut last_agg = std::time::Instant::now();
     while let Ok(batch) = rx.recv() {
         let _ = storage.insert_batch(&batch);
@@ -245,6 +253,7 @@ pub fn run_db_writer(rx: crossbeam_channel::Receiver<Vec<Sample>>, mut storage: 
     }
     let _ = storage.aggregate_minutes();
     let _ = storage.enforce_retention(chrono::Utc::now().timestamp());
+    storage.count_samples()
 }
 
 #[cfg(test)]

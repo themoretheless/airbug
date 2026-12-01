@@ -49,8 +49,7 @@ fn main() -> ExitCode {
         .windows(2)
         .find(|w| w[0] == "--seconds")
         .and_then(|w| w[1].parse().ok());
-    run_headless(seconds, otlp);
-    ExitCode::SUCCESS
+    run_headless(seconds, otlp)
 }
 
 #[cfg(not(feature = "gui"))]
@@ -69,7 +68,14 @@ fn run_window(otlp: Option<Arc<otlp::OtlpExport>>) -> ExitCode {
     let stop = Arc::new(AtomicBool::new(false));
 
     let db_path = storage::default_db_path();
-    let storage = storage::Storage::open(&db_path).expect("не удалось открыть БД");
+    let storage = match storage::Storage::open(&db_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("airbug-mon: failed to open DB {}: {err}", db_path.display());
+            shutdown_otlp(otlp);
+            return ExitCode::FAILURE;
+        }
+    };
     let writer = std::thread::spawn(move || storage::run_db_writer(db_rx, storage));
 
     let sampler_stop = stop.clone();
@@ -142,7 +148,7 @@ fn shutdown_otlp(otlp: Option<Arc<otlp::OtlpExport>>) {
 }
 
 /// Sample until Ctrl+C, or for `seconds` when given.
-fn run_headless(seconds: Option<u64>, otlp: Option<Arc<otlp::OtlpExport>>) {
+fn run_headless(seconds: Option<u64>, otlp: Option<Arc<otlp::OtlpExport>>) -> ExitCode {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (db_tx, db_rx) = crossbeam_channel::unbounded();
     let stop = Arc::new(AtomicBool::new(false));
@@ -151,7 +157,14 @@ fn run_headless(seconds: Option<u64>, otlp: Option<Arc<otlp::OtlpExport>>) {
 
     let db_path = storage::default_db_path();
     tracing::info!(path = %db_path.display(), "sampling into the database; Ctrl+C stops");
-    let storage = storage::Storage::open(&db_path).expect("не удалось открыть БД");
+    let storage = match storage::Storage::open(&db_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("airbug-mon: failed to open DB {}: {err}", db_path.display());
+            shutdown_otlp(otlp);
+            return ExitCode::FAILURE;
+        }
+    };
     let writer = std::thread::spawn(move || storage::run_db_writer(db_rx, storage));
 
     let sampler_stop = stop.clone();
@@ -183,13 +196,13 @@ fn run_headless(seconds: Option<u64>, otlp: Option<Arc<otlp::OtlpExport>>) {
     stop.store(true, Ordering::Relaxed);
     let _ = sampler_handle.join();
     drop(rx);
-    writer.join().expect("db writer panicked");
+    let rows_res = writer.join().expect("db writer panicked");
     shutdown_otlp(otlp);
-    let storage = storage::Storage::open(&db_path).expect("не удалось открыть БД");
-    match storage.count_samples() {
+    match rows_res {
         Ok(rows) => tracing::info!(received, rows, "stopped"),
         Err(e) => tracing::warn!(error = %e, "stopped; counting rows failed"),
     }
+    ExitCode::SUCCESS
 }
 
 /// One line of what the host looks like right now.

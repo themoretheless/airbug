@@ -167,7 +167,9 @@ impl Drop for ScopeGuard {
     fn drop(&mut self) {
         if let Some(prev) = self.previous.take() {
             let _ = SCOPE.try_with(|cell| {
-                *cell.borrow_mut() = prev;
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    *b = prev;
+                }
             });
         }
     }
@@ -176,7 +178,10 @@ impl Drop for ScopeGuard {
 /// Push a fresh cloned child scope for the current thread and restore the previous
 /// scope when the returned [`ScopeGuard`] is dropped (including across unwinds).
 pub fn push_scope() -> ScopeGuard {
-    let previous = SCOPE.try_with(|cell| cell.borrow().clone()).ok();
+    let previous = SCOPE
+        .try_with(|cell| cell.try_borrow().ok().map(|b| b.clone()))
+        .ok()
+        .flatten();
     ScopeGuard { previous }
 }
 
@@ -185,16 +190,20 @@ pub fn push_scope() -> ScopeGuard {
 pub(crate) fn swap_scope(temp: Scope) -> ScopeGuard {
     let previous = SCOPE
         .try_with(|cell| {
-            let mut b = cell.borrow_mut();
-            std::mem::replace(&mut *b, temp)
+            cell.try_borrow_mut()
+                .ok()
+                .map(|mut b| std::mem::replace(&mut *b, temp))
         })
-        .ok();
+        .ok()
+        .flatten();
     ScopeGuard { previous }
 }
 
 pub(crate) fn snapshot_scope() -> Scope {
     SCOPE
-        .try_with(|cell| cell.borrow().clone())
+        .try_with(|cell| cell.try_borrow().ok().map(|b| b.clone()))
+        .ok()
+        .flatten()
         .unwrap_or_default()
 }
 

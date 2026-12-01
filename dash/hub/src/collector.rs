@@ -182,23 +182,19 @@ fn try_docker(paths: &RootPaths) -> io::Result<Option<CollectorHandle>> {
     }))
 }
 
+fn yaml_quote_path(path: &Path) -> String {
+    let escaped = path
+        .display()
+        .to_string()
+        .replace('\\', "/")
+        .replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
 fn render_standalone_config(template: &str, paths: &RootPaths) -> String {
-    let logs_yaml = format!(
-        "\"{}\"",
-        paths.logs_file().display().to_string().replace('\\', "/")
-    );
-    let metrics_yaml = format!(
-        "\"{}\"",
-        paths
-            .metrics_file()
-            .display()
-            .to_string()
-            .replace('\\', "/")
-    );
-    let traces_yaml = format!(
-        "\"{}\"",
-        paths.traces_file().display().to_string().replace('\\', "/")
-    );
+    let logs_yaml = yaml_quote_path(&paths.logs_file());
+    let metrics_yaml = yaml_quote_path(&paths.metrics_file());
+    let traces_yaml = yaml_quote_path(&paths.traces_file());
     template
         .replace("__LOGS_PATH__", &logs_yaml)
         .replace("__METRICS_PATH__", &metrics_yaml)

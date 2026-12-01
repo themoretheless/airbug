@@ -400,4 +400,40 @@ fn streaming_endpoints_ws_sse_fragments_graphql_and_jsonl() {
         assert!(Instant::now() < deadline, "progress.jsonl timed out");
         thread::sleep(Duration::from_millis(50));
     }
+
+    // 6. DELETE /api/v1/debug-images/<id> enforces same_origin_json and removes uploaded maps.
+    let upload = client
+        .post(format!("{base}/api/v1/debug-images"))
+        .json(&json!({
+            "debug_id": "DEL-TEST-01",
+            "debug_file": "del.bin",
+            "symbols": []
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(upload.status().as_u16(), 200);
+
+    let del_forbidden = client
+        .delete(format!("{base}/api/v1/debug-images/DEL-TEST-01"))
+        .send()
+        .unwrap();
+    assert_eq!(del_forbidden.status().as_u16(), 403);
+
+    let del_ok = client
+        .delete(format!("{base}/api/v1/debug-images/DEL-TEST-01"))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .unwrap();
+    assert_eq!(del_ok.status().as_u16(), 200);
+    let del_json: Value = del_ok.json().unwrap();
+    assert_eq!(del_json["deleted"], true);
+
+    let del_missing = client
+        .delete(format!("{base}/api/v1/debug-images/DEL-TEST-01"))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .unwrap();
+    assert_eq!(del_missing.status().as_u16(), 404);
 }

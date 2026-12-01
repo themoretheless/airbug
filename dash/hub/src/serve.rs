@@ -88,7 +88,9 @@ fn handle(stream: &mut TcpStream, app: &HubApp) -> std::io::Result<()> {
             &HubError::msg("request body exceeds MAX_BODY_BYTES"),
         );
     }
-    if req.method == "POST" && !req.allows_browser_post() {
+    if matches!(req.method.as_str(), "POST" | "DELETE" | "PUT" | "PATCH")
+        && !req.allows_browser_post()
+    {
         return http::respond_err(
             stream,
             "403 Forbidden",
@@ -329,6 +331,10 @@ fn handle_api(
             &serde_json::json!({ "images": app.symbols.list() }),
         ),
         ("POST", "/debug-images") => handle_upload_debug_image(stream, app, req),
+        ("DELETE", p) if p.starts_with("/debug-images/") => {
+            let debug_id = &p["/debug-images/".len()..];
+            handle_delete_debug_image(stream, app, req, debug_id)
+        }
         ("POST", "/symbolicate") => handle_symbolicate_event(stream, app, req),
         ("GET", p) if p.starts_with("/runs/") && p.ends_with("/junit.xml") => {
             let id = &p["/runs/".len()..p.len() - "/junit.xml".len()];
@@ -890,6 +896,34 @@ fn handle_upload_debug_image(
     match result {
         Ok(summary) => http::respond_json(stream, "200 OK", &summary),
         Err(e) => http::respond_err(stream, "400 Bad Request", &e),
+    }
+}
+
+fn handle_delete_debug_image(
+    stream: &mut TcpStream,
+    app: &HubApp,
+    req: &Request,
+    debug_id: &str,
+) -> std::io::Result<()> {
+    if !req.same_origin_json() {
+        return http::respond_err(
+            stream,
+            "403 Forbidden",
+            &HubError::msg("send JSON (Content-Type: application/json) from the hub page"),
+        );
+    }
+    match app.symbols.delete(debug_id) {
+        Ok(true) => http::respond_json(
+            stream,
+            "200 OK",
+            &serde_json::json!({ "deleted": true, "debug_id": debug_id }),
+        ),
+        Ok(false) => http::respond_err(
+            stream,
+            "404 Not Found",
+            &HubError::msg("debug image not found"),
+        ),
+        Err(e) => http::respond_err(stream, "500 Internal Server Error", &e),
     }
 }
 

@@ -266,7 +266,7 @@ impl BarrierState {
         }
         match self.expected {
             Some(n) => self.completed.len() + self.cancelled >= n,
-            None => true,
+            None => self.completed.len() + self.cancelled > 0,
         }
     }
 
@@ -623,5 +623,16 @@ mod tests {
         reordered.complete("second");
         assert!(reordered.is_done());
         reordered.wait().unwrap();
+
+        let unbounded = CompletionBarrier::unbounded("jobs");
+        assert!(
+            !unbounded.is_done(),
+            "unbounded barrier must not report done before any task has entered/completed"
+        );
+        let tok = unbounded.enter("job-1");
+        assert!(!unbounded.is_done());
+        tok.complete();
+        assert!(unbounded.is_done());
+        unbounded.wait().unwrap();
     }
 }

@@ -130,15 +130,25 @@ impl HttpTransport {
     }
 
     pub(crate) fn resolved_sessions_url(&self) -> String {
-        let base = self.endpoint.trim_end_matches('/');
+        let mut base = self.endpoint.trim_end_matches('/');
+        let hub_id = self
+            .hub_id
+            .as_deref()
+            .map(|id| id.trim_matches('/'))
+            .filter(|id| !id.is_empty());
+        if let Some(id) = hub_id
+            && let Some(stripped) = base.strip_suffix(&format!("/{id}"))
+        {
+            base = stripped.trim_end_matches('/');
+        }
         let sessions_base = if let Some((prefix, _)) = base.split_once("/api/v1/errors") {
             format!("{prefix}/api/v1/sessions")
         } else {
             format!("{base}/sessions")
         };
-        match &self.hub_id {
-            Some(id) if !id.is_empty() => format!("{sessions_base}/{id}"),
-            _ => sessions_base,
+        match hub_id {
+            Some(id) => format!("{sessions_base}/{id}"),
+            None => sessions_base,
         }
     }
 
@@ -253,12 +263,22 @@ mod tests {
 
         let with_id = HttpTransport::with_hub_id(
             "http://127.0.0.1:8790/api/v1/errors",
-            Some("hub-uuid-42".into()),
+            Some("/hub-uuid-42/".into()),
         )
         .unwrap();
         assert_eq!(
             with_id.resolved_sessions_url(),
             "http://127.0.0.1:8790/api/v1/sessions/hub-uuid-42"
+        );
+
+        let custom_with_embedded_id = HttpTransport::with_hub_id(
+            "http://127.0.0.1:8790/custom/hub-uuid-42",
+            Some("hub-uuid-42".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            custom_with_embedded_id.resolved_sessions_url(),
+            "http://127.0.0.1:8790/custom/sessions/hub-uuid-42"
         );
     }
 }

@@ -98,6 +98,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --locked -p airbug-otel
       - run: cargo +stable check --locked -p airbug-otel --no-default-features --features otlp-grpc
+      - run: cargo +stable test --locked -p airbug-otel --no-default-features --features otlp-grpc,testing
 
   airbug-err:
     runs-on: ubuntu-latest
