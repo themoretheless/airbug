@@ -208,6 +208,12 @@ impl Scrubber {
         }
         match val {
             serde_json::Value::String(s) => {
+                if self.scrub_urls_query
+                    && matches!(key_hint, "query_string" | "query")
+                    && !s.is_empty()
+                {
+                    *s = scrub_query_pairs(s);
+                }
                 *s = self.scrub_str(s);
             }
             serde_json::Value::Array(arr) => {
@@ -290,11 +296,11 @@ impl Scrubber {
         self.scrub_string_keyed_value_map(&mut event.contexts);
 
         if let Some(user) = &mut event.user {
-            self.scrub_user_struct(user);
+            self.scrub_user_in_place(user);
         }
     }
 
-    fn scrub_user_struct(&self, user: &mut User) {
+    pub(crate) fn scrub_user_in_place(&self, user: &mut User) {
         if self.remove_user_pii {
             if user.email.is_some() {
                 user.email = Some("[REDACTED]".into());
@@ -360,9 +366,12 @@ fn default_sensitive_keys() -> Vec<String> {
     [
         "password",
         "passwd",
+        "passphrase",
+        "pwd",
         "secret",
         "token",
         "api_key",
+        "api-key",
         "apikey",
         "authorization",
         "cookie",
@@ -371,7 +380,9 @@ fn default_sensitive_keys() -> Vec<String> {
         "access_token",
         "refresh_token",
         "client_secret",
+        "credential",
         "session_id",
+        "session-id",
         "x-api-key",
     ]
     .into_iter()
@@ -619,70 +630,124 @@ fn apply_json_path(val: &mut serde_json::Value, path: &str, action: &ScrubAction
     }
 }
 
+fn scrub_query_pairs(query: &str) -> String {
+    let mut out = String::with_capacity(query.len());
+    let mut first = true;
+    for pair in query.split('&') {
+        if !first {
+            out.push('&');
+        }
+        first = false;
+        if let Some((k, _)) = pair.split_once('=') {
+            out.push_str(k);
+            out.push_str("=[REDACTED]");
+        } else if !pair.is_empty() {
+            out.push_str("[REDACTED]");
+        }
+    }
+    out
+}
+
+fn match_url_scheme_len(rest: &str) -> Option<usize> {
+    const SCHEMES: &[&str] = &[
+        "https://",
+        "http://",
+        "wss://",
+        "ws://",
+        "postgresql://",
+        "postgres://",
+        "mysql://",
+        "rediss://",
+        "redis://",
+        "mongodb+srv://",
+        "mongodb://",
+        "amqps://",
+        "amqp://",
+    ];
+    for &scheme in SCHEMES {
+        if rest.len() >= scheme.len() && rest[..scheme.len()].eq_ignore_ascii_case(scheme) {
+            return Some(scheme.len());
+        }
+    }
+    None
+}
+
 fn scrub_urls_in_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
-        let scheme_len = if rest.starts_with("https://") {
-            8
-        } else if rest.starts_with("http://") {
-            7
-        } else {
-            let ch = rest.chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
+        if let Some(scheme_len) = match_url_scheme_len(rest) {
+            let url_end_rel = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+                .unwrap_or(rest.len());
+            let url = &rest[..url_end_rel];
+            let (scheme, after_scheme) = url.split_at(scheme_len);
+            out.push_str(scheme);
+
+            // Scrub optional userinfo@authority before query/fragment.
+            let authority_end = after_scheme
+                .find(['/', '?', '#'])
+                .unwrap_or(after_scheme.len());
+            let (authority, path_and_query) = after_scheme.split_at(authority_end);
+            if let Some(at_pos) = authority.find('@') {
+                out.push_str("[REDACTED]@");
+                out.push_str(&authority[at_pos + 1..]);
+            } else {
+                out.push_str(authority);
+            }
+
+            if let Some(q_pos) = path_and_query.find('?') {
+                let (path_part, q_and_frag) = path_and_query.split_at(q_pos);
+                out.push_str(path_part);
+                out.push('?');
+                let (query, frag) = match q_and_frag[1..].find('#') {
+                    Some(f_pos) => (&q_and_frag[1..1 + f_pos], Some(&q_and_frag[1 + f_pos..])),
+                    None => (&q_and_frag[1..], None),
+                };
+                out.push_str(&scrub_query_pairs(query));
+                if let Some(f) = frag {
+                    out.push_str(f);
+                }
+            } else {
+                out.push_str(path_and_query);
+            }
+
+            i += url_end_rel;
             continue;
-        };
-
-        let url_end_rel = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
-            .unwrap_or(rest.len());
-        let url = &rest[..url_end_rel];
-        let (scheme, after_scheme) = url.split_at(scheme_len);
-        out.push_str(scheme);
-
-        // Scrub optional userinfo@authority before query/fragment.
-        let authority_end = after_scheme
-            .find(['/', '?', '#'])
-            .unwrap_or(after_scheme.len());
-        let (authority, path_and_query) = after_scheme.split_at(authority_end);
-        if let Some(at_pos) = authority.find('@') {
-            out.push_str("[REDACTED]@");
-            out.push_str(&authority[at_pos + 1..]);
-        } else {
-            out.push_str(authority);
         }
 
-        if let Some(q_pos) = path_and_query.find('?') {
-            let (path_part, q_and_frag) = path_and_query.split_at(q_pos);
-            out.push_str(path_part);
-            out.push('?');
-            let (query, frag) = match q_and_frag[1..].find('#') {
-                Some(f_pos) => (&q_and_frag[1..1 + f_pos], Some(&q_and_frag[1 + f_pos..])),
-                None => (&q_and_frag[1..], None),
-            };
-            let mut first = true;
-            for pair in query.split('&') {
-                if !first {
-                    out.push('&');
+        // Relative request URI with query string (e.g. `/login?code=abc&state=123`).
+        let at_path_start = i == 0
+            || matches!(
+                s.as_bytes()[i - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'['
+            );
+        if at_path_start && rest.starts_with('/') && !rest.starts_with("//") {
+            let token_end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+                .unwrap_or(rest.len());
+            let token = &rest[..token_end];
+            if let Some(q_pos) = token.find('?') {
+                let (path_part, q_and_frag) = token.split_at(q_pos);
+                out.push_str(path_part);
+                out.push('?');
+                let (query, frag) = match q_and_frag[1..].find('#') {
+                    Some(f_pos) => (&q_and_frag[1..1 + f_pos], Some(&q_and_frag[1 + f_pos..])),
+                    None => (&q_and_frag[1..], None),
+                };
+                out.push_str(&scrub_query_pairs(query));
+                if let Some(f) = frag {
+                    out.push_str(f);
                 }
-                first = false;
-                if let Some((k, _)) = pair.split_once('=') {
-                    out.push_str(k);
-                    out.push_str("=[REDACTED]");
-                } else {
-                    out.push_str("[REDACTED]");
-                }
+                i += token_end;
+                continue;
             }
-            if let Some(f) = frag {
-                out.push_str(f);
-            }
-        } else {
-            out.push_str(path_and_query);
         }
 
-        i += url_end_rel;
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -1042,6 +1107,14 @@ fn replace_inline_kv(s: &str, keys: &[String], action: &ScrubAction) -> String {
                 }
                 let mut after = i + pat.len();
                 let bytes = s.as_bytes();
+                // Support quoted JSON/map keys such as `"password": "secret"` as well as `password=secret`.
+                if i > 0
+                    && matches!(bytes[i - 1], b'"' | b'\'')
+                    && after < bytes.len()
+                    && bytes[after] == bytes[i - 1]
+                {
+                    after += 1;
+                }
                 while after < bytes.len() && (bytes[after] == b' ' || bytes[after] == b'\t') {
                     after += 1;
                 }

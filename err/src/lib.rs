@@ -266,20 +266,24 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// Ensure pending work is delivered.
-    ///
-    /// Delivery is currently synchronous on [`EventTransport::send`], so this
-    /// is a documented no-op success. Kept so call sites can flush on shutdown
-    /// without caring about the transport implementation.
+    /// Flush queued background events and session updates with a default 5 s budget.
     pub fn flush(&self) -> Result<(), TransportError> {
-        Ok(())
+        self.flush_timeout(std::time::Duration::from_secs(5))
+    }
+
+    /// Flush queued background events and session updates within `timeout`.
+    pub fn flush_timeout(&self, timeout: std::time::Duration) -> Result<(), TransportError> {
+        let Some(transport) = with_client(|c| Arc::clone(&c.transport)) else {
+            return Ok(());
+        };
+        transport.flush(timeout)
     }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
         end_session();
-        let _ = self.flush();
+        let _ = self.flush_timeout(std::time::Duration::from_secs(2));
         if let Ok(mut slot) = client_slot().lock() {
             *slot = None;
         }
@@ -294,20 +298,25 @@ pub fn start_session() {
             release,
             c.options.environment.clone(),
             c.options.service.clone(),
+            c.options.scrubber.clone(),
             Arc::clone(&c.transport),
         ))
     })
     .flatten();
-    let Some((release, environment, service, transport)) = info else {
+    let Some((release, environment, service, scrubber, transport)) = info else {
         return;
     };
     let mut distinct_id = None;
     scope::with_scope(|s| {
         if let Some(u) = &s.user {
-            distinct_id =
-                u.id.clone()
-                    .or_else(|| u.email.clone())
-                    .or_else(|| u.username.clone());
+            let mut candidate_user = u.clone();
+            if let Some(ref sc) = scrubber {
+                sc.scrub_user_in_place(&mut candidate_user);
+            }
+            let non_redacted = |v: Option<String>| v.filter(|s| s != "[REDACTED]" && !s.is_empty());
+            distinct_id = non_redacted(candidate_user.id)
+                .or_else(|| non_redacted(candidate_user.email))
+                .or_else(|| non_redacted(candidate_user.username));
         }
     });
     let update = SessionUpdate {
@@ -421,6 +430,19 @@ pub fn init_with_transport(
 /// How many send failures since process start.
 pub fn send_failure_count() -> u64 {
     SEND_FAILURES.load(Ordering::Relaxed)
+}
+
+/// Alias for [`send_failure_count`].
+pub fn transport_send_failures() -> u64 {
+    send_failure_count()
+}
+
+pub(crate) fn record_transport_failure(err: &TransportError) {
+    SEND_FAILURES.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut slot) = LAST_SEND_ERROR.lock() {
+        *slot = Some(err.to_string());
+    }
+    tracing::warn!(target: "airbug_err", error = %err, "airbug-err failed to send event");
 }
 
 /// Last transport error message, if any.
@@ -603,7 +625,7 @@ impl Drop for ReentrancyGuard {
     }
 }
 
-fn apply_trace_correlation(event: &mut Event) {
+fn populate_trace_ids(event: &mut Event) {
     let hook = trace_hook_slot().lock().ok().and_then(|slot| *slot);
     if let Some(hook) = hook
         && let Some((tid, sid)) = hook(event)
@@ -618,8 +640,7 @@ fn apply_trace_correlation(event: &mut Event) {
 
     #[cfg(feature = "otel")]
     {
-        use opentelemetry::KeyValue;
-        use opentelemetry::trace::{Status, TraceContextExt};
+        use opentelemetry::trace::TraceContextExt;
 
         let cx = opentelemetry::Context::current();
         let span = cx.span();
@@ -630,42 +651,6 @@ fn apply_trace_correlation(event: &mut Event) {
             }
             if event.span_id.is_none() {
                 event.span_id = Some(sc.span_id().to_string());
-            }
-            if event.exception.is_some() || matches!(event.level, Severity::Error | Severity::Fatal)
-            {
-                let mut attrs = Vec::with_capacity(3);
-                if let Some(ex) = &event.exception {
-                    attrs.push(KeyValue::new("exception.type", ex.ty.clone()));
-                    attrs.push(KeyValue::new("exception.message", ex.value.clone()));
-                    if let Some(st) = &ex.stacktrace
-                        && !st.frames.is_empty()
-                    {
-                        let rendered = st
-                            .frames
-                            .iter()
-                            .take(32)
-                            .map(|f| match (&f.filename, f.lineno) {
-                                (Some(file), Some(line)) => {
-                                    format!("{} ({file}:{line})", f.function)
-                                }
-                                (Some(file), None) => format!("{} ({file})", f.function),
-                                _ => f.function.clone(),
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        attrs.push(KeyValue::new("exception.stacktrace", rendered));
-                    }
-                } else {
-                    attrs.push(KeyValue::new(
-                        "exception.type",
-                        event.level.as_str().to_string(),
-                    ));
-                    if let Some(msg) = &event.message {
-                        attrs.push(KeyValue::new("exception.message", msg.clone()));
-                    }
-                }
-                span.add_event("exception", attrs);
-                span.set_status(Status::error(event.title()));
             }
         }
     }
@@ -684,16 +669,72 @@ fn apply_trace_correlation(event: &mut Event) {
     }
 }
 
+/// Record the **already-scrubbed** exception/error onto the active OpenTelemetry span so PII
+/// removed by [`Scrubber`] never leaks out-of-band to OTLP trace collectors.
+fn record_scrubbed_event_on_otel_span(event: &Event) {
+    #[cfg(not(feature = "otel"))]
+    let _ = event;
+
+    #[cfg(feature = "otel")]
+    {
+        use opentelemetry::KeyValue;
+        use opentelemetry::trace::{Status, TraceContextExt};
+
+        let cx = opentelemetry::Context::current();
+        let span = cx.span();
+        let sc = span.span_context();
+        if sc.is_valid()
+            && (event.exception.is_some()
+                || matches!(event.level, Severity::Error | Severity::Fatal))
+        {
+            let mut attrs = Vec::with_capacity(3);
+            if let Some(ex) = &event.exception {
+                attrs.push(KeyValue::new("exception.type", ex.ty.clone()));
+                attrs.push(KeyValue::new("exception.message", ex.value.clone()));
+                if let Some(st) = &ex.stacktrace
+                    && !st.frames.is_empty()
+                {
+                    let rendered = st
+                        .frames
+                        .iter()
+                        .take(32)
+                        .map(|f| match (&f.filename, f.lineno) {
+                            (Some(file), Some(line)) => {
+                                format!("{} ({file}:{line})", f.function)
+                            }
+                            (Some(file), None) => format!("{} ({file})", f.function),
+                            _ => f.function.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    attrs.push(KeyValue::new("exception.stacktrace", rendered));
+                }
+            } else {
+                attrs.push(KeyValue::new(
+                    "exception.type",
+                    event.level.as_str().to_string(),
+                ));
+                if let Some(msg) = &event.message {
+                    attrs.push(KeyValue::new("exception.message", msg.clone()));
+                }
+            }
+            span.add_event("exception", attrs);
+            span.set_status(Status::error(event.title()));
+        }
+    }
+}
+
 fn send_event(mut event: Event) -> Option<String> {
     let _reentrancy = ReentrancyGuard::try_enter()?;
     if !should_sample() {
         return None;
     }
 
-    apply_trace_correlation(&mut event);
+    populate_trace_ids(&mut event);
     if let Some(scrubber) = with_client(|c| c.options.scrubber.clone()).flatten() {
         scrubber.scrub_event(&mut event);
     }
+    record_scrubbed_event_on_otel_span(&event);
     event.fingerprint = resolve_fingerprint(&event);
 
     let before = with_client(|c| c.options.before_send.clone()).flatten();
@@ -706,11 +747,7 @@ fn send_event(mut event: Event) -> Option<String> {
     match transport.send(&event) {
         Ok(()) => Some(id),
         Err(err) => {
-            SEND_FAILURES.fetch_add(1, Ordering::Relaxed);
-            if let Ok(mut slot) = LAST_SEND_ERROR.lock() {
-                *slot = Some(err.to_string());
-            }
-            tracing::warn!(error = %err, event_id = %id, "airbug-err failed to send event");
+            record_transport_failure(&err);
             None
         }
     }
@@ -937,6 +974,9 @@ fn install_panic_hook() {
             });
             let _ = send_event(event);
             mark_session_crashed();
+            if let Some(transport) = with_client(|c| Arc::clone(&c.transport)) {
+                let _ = transport.flush(std::time::Duration::from_millis(1500));
+            }
         }
         prev(info);
     }));
@@ -1177,14 +1217,14 @@ mod tests {
 
         let transport = MemoryTransport::new();
         let _guard = init_with_transport(
-            Options::new().endpoint("unused"),
+            Options::new().endpoint("unused").scrub_default_pii(),
             Arc::new(transport.clone()),
         )
         .unwrap();
 
         let (expected_tid, expected_sid) = tracer.in_span("checkout-op", |cx| {
             let sc = cx.span().span_context().clone();
-            let err = io::Error::other("card declined");
+            let err = io::Error::other("card declined for alice@example.com");
             assert!(capture_error(&err).is_some());
             (sc.trace_id().to_string(), sc.span_id().to_string())
         });
@@ -1201,12 +1241,13 @@ mod tests {
         assert!(
             span.events.events.iter().any(|ev| {
                 ev.name == "exception"
-                    && ev
-                        .attributes
-                        .iter()
-                        .any(|kv| kv.key.as_str() == "exception.message")
+                    && ev.attributes.iter().any(|kv| {
+                        kv.key.as_str() == "exception.message"
+                            && !kv.value.as_str().contains("alice@example.com")
+                            && kv.value.as_str().contains("[REDACTED]")
+                    })
             }),
-            "expected exception event on OTel span, got {:?}",
+            "expected scrubbed exception event on OTel span, got {:?}",
             span.events
         );
     }

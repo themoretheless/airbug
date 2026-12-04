@@ -436,4 +436,48 @@ fn streaming_endpoints_ws_sse_fragments_graphql_and_jsonl() {
         .send()
         .unwrap();
     assert_eq!(del_missing.status().as_u16(), 404);
+
+    // 7. Cross-site WebSocket / SSE requests are rejected (CSWSH defense), and empty-segment
+    // routes return clean HTTP responses without slice-bounds panics.
+    let cswsh = client
+        .get(format!("{base}/api/v1/ws"))
+        .header("origin", "https://evil.example")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .send()
+        .unwrap();
+    assert_eq!(cswsh.status().as_u16(), 403);
+
+    let sse_cross = client
+        .get(format!("{base}/api/v1/stream?once=1"))
+        .header("origin", "https://evil.example")
+        .send()
+        .unwrap();
+    assert_eq!(sse_cross.status().as_u16(), 403);
+
+    for short_path in [
+        "/api/v1/runs/junit.xml",
+        "/api/v1/runs/progress.jsonl",
+        "/api/v1/resources/logs",
+    ] {
+        let resp = client.get(format!("{base}{short_path}")).send().unwrap();
+        assert!(matches!(resp.status().as_u16(), 400 | 404));
+    }
+    for short_post in ["/api/v1/runs/rerun", "/api/v1/bench/runs/cancel"] {
+        let resp = client
+            .post(format!("{base}{short_post}"))
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .unwrap();
+        assert!(matches!(resp.status().as_u16(), 400 | 404));
+    }
+
+    // Sentry envelope with overflowing u64::MAX item length must not panic.
+    let overflow_env = "{\"event_id\":\"11111111111111111111111111111111\"}\n{\"type\":\"event\",\"length\":18446744073709551615}\n{\"message\":\"hi\"}\n";
+    let env_resp = client
+        .post(format!("{base}/api/1/envelope/"))
+        .body(overflow_env)
+        .send()
+        .unwrap();
+    assert_eq!(env_resp.status().as_u16(), 200);
 }

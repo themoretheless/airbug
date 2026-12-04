@@ -80,7 +80,7 @@ impl AlertsView {
                     .body(&message)
                     .show();
                 log.push_front(AlertEntry {
-                    time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    time: crate::storage::fmt_utc_datetime(crate::storage::unix_now_secs()),
                     message,
                 });
                 if log.len() > 200 {

@@ -133,16 +133,6 @@ pub struct Snapshots {
     json_mode: JsonMode,
     schema_stamp: Option<u32>,
 }
-struct LockedFile {
-    path: PathBuf,
-    file: Option<fs::File>,
-}
-impl Drop for LockedFile {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
-    }
-}
 struct Remove(PathBuf);
 impl Drop for Remove {
     fn drop(&mut self) {
@@ -371,22 +361,49 @@ impl Snapshots {
         let resolved =
             resolve_source_path(file).ok_or_else(|| SnapshotError::Missing(file.to_path_buf()))?;
         let canonical = resolved.canonicalize().unwrap_or(resolved);
+        // Cross-process OS file lock (released automatically even on SIGKILL / process exit)
+        // prevents parallel nextest / multi-binary runs from clobbering concurrent edits.
+        let lock_file_name = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("source");
+        let os_lock_path =
+            canonical.with_file_name(format!(".{lock_file_name}.airbug-inline.lock"));
+        let os_lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&os_lock_path)?;
+        os_lock.lock()?;
+        let _os_lock_cleanup = Remove(os_lock_path);
+
         let deltas_lock = INLINE_LINE_DELTAS
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
         let mut deltas = deltas_lock.lock().unwrap_or_else(|e| e.into_inner());
         let edits = deltas.entry(canonical.clone()).or_default();
-        let delta: isize = edits
-            .iter()
-            .filter(|(orig_line, _)| *orig_line < line)
-            .map(|(_, d)| *d)
-            .sum();
-        let effective_line = (line as isize + delta).max(1) as usize;
+        let mut line_delta: isize = 0;
+        let mut col_delta: isize = 0;
+        for edit in edits.iter() {
+            if edit.orig_line < line {
+                line_delta += edit.line_delta;
+            } else if edit.orig_line == line && edit.orig_col < column {
+                line_delta += edit.line_delta;
+                if edit.line_delta == 0 {
+                    col_delta += edit.same_line_char_delta;
+                } else {
+                    col_delta = edit.new_last_line_chars - edit.orig_end_col as isize;
+                }
+            }
+        }
+        let effective_line = (line as isize + line_delta).max(1) as usize;
+        let effective_col = (column as isize + col_delta).max(1) as usize;
         let source = fs::read_to_string(&canonical)?;
         let use_crlf = source.contains("\r\n");
         let literal_span = find_inline_literal_span(
             &source,
             effective_line,
-            column as usize,
+            effective_col,
             expected,
             prefer_last,
         )
@@ -400,6 +417,20 @@ impl Snapshots {
         let old_slice = &source[literal_span.start..literal_span.end];
         let old_lines = old_slice.bytes().filter(|&b| b == b'\n').count() as isize;
         let new_lines = replacement.bytes().filter(|&b| b == b'\n').count() as isize;
+        let old_chars = old_slice.chars().count() as isize;
+        let new_chars = replacement.chars().count() as isize;
+        let line_start_offset = source[..literal_span.start]
+            .rfind('\n')
+            .map_or(0, |p| p + 1);
+        let orig_end_col = (source[line_start_offset..literal_span.end].chars().count() + 1)
+            .saturating_sub(col_delta.max(0) as usize) as u32;
+        let new_last_line_chars = replacement
+            .rsplit('\n')
+            .next()
+            .unwrap_or(&replacement)
+            .chars()
+            .count() as isize
+            + 1;
         let mut updated = String::with_capacity(
             source.len() - (literal_span.end - literal_span.start) + replacement.len(),
         );
@@ -407,7 +438,15 @@ impl Snapshots {
         updated.push_str(&replacement);
         updated.push_str(&source[literal_span.end..]);
         write_atomic_source(&canonical, updated.as_bytes())?;
-        edits.push((line, new_lines - old_lines));
+        edits.push(InlineEdit {
+            orig_line: line,
+            orig_col: column,
+            orig_end_col,
+            line_delta: new_lines - old_lines,
+            same_line_char_delta: new_chars - old_chars,
+            new_last_line_chars,
+        });
+        drop(os_lock);
         Ok(())
     }
 
@@ -530,22 +569,28 @@ impl Snapshots {
             .into());
         }
         let lock_path = path.with_extension("lock");
+        let _lock_cleanup = Remove(lock_path.clone());
         let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
             .write(true)
-            .create_new(true)
             .open(&lock_path)?;
-        let lock_cleanup = LockedFile {
-            path: lock_path,
-            file: Some(lock),
-        };
+        lock.lock()?;
         let existing = self.read(&path)?;
         let existing_body = existing.as_deref().map(strip_schema_header);
-        let result = if existing_body == Some(body.as_str()) {
+        if existing_body == Some(body.as_str()) {
             Ok(())
         } else if existing.is_some() && self.mode == UpdateMode::CreateMissing {
             Self::compare(&path, existing_body, &body)
         } else {
-            let temporary = path.with_extension("tmp");
+            let seq = INLINE_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let pid = std::process::id();
+            let base_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("snapshot");
+            let temporary = path.with_file_name(format!(".{base_name}.tmp-{pid}-{seq}"));
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -559,9 +604,7 @@ impl Snapshots {
             fs::rename(&temporary, &path)?;
             drop(cleanup);
             Ok(())
-        };
-        drop(lock_cleanup);
-        result
+        }
     }
 }
 
@@ -655,7 +698,17 @@ macro_rules! assert_inline_snapshot {
     }};
 }
 
-type InlineDeltaMap = std::collections::HashMap<PathBuf, Vec<(u32, isize)>>;
+#[derive(Debug, Clone, Copy)]
+struct InlineEdit {
+    orig_line: u32,
+    orig_col: u32,
+    orig_end_col: u32,
+    line_delta: isize,
+    same_line_char_delta: isize,
+    new_last_line_chars: isize,
+}
+
+type InlineDeltaMap = std::collections::HashMap<PathBuf, Vec<InlineEdit>>;
 
 static INLINE_LINE_DELTAS: std::sync::OnceLock<std::sync::Mutex<InlineDeltaMap>> =
     std::sync::OnceLock::new();

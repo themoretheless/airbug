@@ -17,7 +17,8 @@ pub struct OlsTrend {
     pub slope: f64,
     pub intercept: f64,
     pub r_squared: f64,
-    pub t_stat: f64,
+    /// `None` when residual variance (`se_slope`) is zero so JSON roundtrips never see `Infinity`.
+    pub t_stat: Option<f64>,
 }
 
 /// Abramowitz & Stegun 7.1.26 rational approximation for `erf(x)`.
@@ -91,18 +92,44 @@ pub fn ks_normality_test(values: &[f64]) -> Option<NormalityResult> {
 
 /// `#111` Jarque–Bera skewness/kurtosis normality test (`p = exp(-JB / 2)` for chi-square df=2).
 pub fn jarque_bera_test(values: &[f64]) -> Option<NormalityResult> {
-    let (mean, _) = mean_and_std(values)?;
-    let n = values.len() as f64;
-    let m2 = values.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
-    if m2 <= 0.0 {
+    let scale = values.iter().copied().fold(0.0f64, |acc, v| {
+        if v.is_finite() {
+            acc.max(v.abs())
+        } else {
+            f64::NAN
+        }
+    });
+    if !scale.is_finite() || scale <= 0.0 || values.len() < 3 {
         return None;
     }
-    let m3 = values.iter().map(|x| (x - mean).powi(3)).sum::<f64>() / n;
-    let m4 = values.iter().map(|x| (x - mean).powi(4)).sum::<f64>() / n;
-
-    let skewness = m3 / m2.powf(1.5);
-    let excess_kurtosis = (m4 / (m2 * m2)) - 3.0;
+    let n = values.len() as f64;
+    let scaled_mean = values.iter().map(|&x| x / scale).sum::<f64>() / n;
+    let m2 = values
+        .iter()
+        .map(|&x| {
+            let d = (x / scale) - scaled_mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n;
+    let sigma = m2.sqrt();
+    if sigma <= 0.0 || !sigma.is_finite() {
+        return None;
+    }
+    let mut z3_sum = 0.0f64;
+    let mut z4_sum = 0.0f64;
+    for &x in values {
+        let z = ((x / scale) - scaled_mean) / sigma;
+        let z2 = z * z;
+        z3_sum += z2 * z;
+        z4_sum += z2 * z2;
+    }
+    let skewness = z3_sum / n;
+    let excess_kurtosis = (z4_sum / n) - 3.0;
     let jb = (n / 6.0) * (skewness * skewness + 0.25 * excess_kurtosis * excess_kurtosis);
+    if !jb.is_finite() {
+        return None;
+    }
     // Chi-square distribution with 2 degrees of freedom has CDF 1 - exp(-x/2).
     let p_value = (-0.5 * jb).exp().clamp(0.0, 1.0);
 
@@ -151,11 +178,12 @@ pub fn ols_slope(values: &[f64]) -> Option<OlsTrend> {
     };
     let se_slope = (rss / ((n - 2.0) * sxx)).max(0.0).sqrt();
     let t_stat = if se_slope > 0.0 {
-        slope / se_slope
+        let t = slope / se_slope;
+        t.is_finite().then_some(t)
     } else if slope == 0.0 {
-        0.0
+        Some(0.0)
     } else {
-        slope.signum() * f64::INFINITY
+        None
     };
 
     Some(OlsTrend {
@@ -197,5 +225,14 @@ mod tests {
         assert!((trend.slope - 2.5).abs() < 1e-12);
         assert!((trend.intercept - 50.0).abs() < 1e-12);
         assert!((trend.r_squared - 1.0).abs() < 1e-12);
+        assert_eq!(trend.t_stat, None);
+        let json = serde_json::to_string(&trend).unwrap();
+        let decoded: OlsTrend = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, trend);
+
+        let huge = [-1e160, 0.0, 1e160, -0.5e160, 0.5e160];
+        let jb_huge = jarque_bera_test(&huge).unwrap();
+        assert!(jb_huge.statistic.is_finite());
+        assert!(jb_huge.p_value.is_finite());
     }
 }

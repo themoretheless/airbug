@@ -256,6 +256,13 @@ fn read_ws_client_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, V
 
 /// `#201` WebSocket progress/event live stream endpoint (`GET /api/v1/ws`).
 pub fn handle_ws(stream: &mut TcpStream, app: &HubApp, req: &Request) -> std::io::Result<()> {
+    if !req.allows_browser_post() {
+        return http::respond_err(
+            stream,
+            "403 Forbidden",
+            &crate::error::HubError::msg("cross-origin browser WebSocket rejected"),
+        );
+    }
     let Some(key) = req.header("sec-websocket-key") else {
         return http::respond(
             stream,
@@ -331,6 +338,13 @@ pub fn handle_ws(stream: &mut TcpStream, app: &HubApp, req: &Request) -> std::io
 
 /// `#202` Server-Sent Events progressive updates (`GET /api/v1/stream`).
 pub fn handle_sse(stream: &mut TcpStream, app: &HubApp, req: &Request) -> std::io::Result<()> {
+    if !req.allows_browser_post() {
+        return http::respond_err(
+            stream,
+            "403 Forbidden",
+            &crate::error::HubError::msg("cross-origin browser SSE rejected"),
+        );
+    }
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"

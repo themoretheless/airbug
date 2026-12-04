@@ -372,22 +372,96 @@ impl SpscRing {
     }
 }
 
-/// Versioned sequence lock for reader-heavy `Copy` payloads.
+/// Marker trait for `Copy` payloads whose in-memory representation has **zero uninitialized
+/// padding bytes** across all `size_of::<Self>()` bytes, making raw byte-to-`AtomicU64` word
+/// copying sound under the Rust/LLVM memory model.
+///
+/// # Safety
+///
+/// Every valid value of `Self` must initialize all `std::mem::size_of::<Self>()` bytes (no
+/// struct/tuple alignment padding or union uninit bytes). Note that types with bit-validity
+/// niches (such as `bool` or `NonZero*`) are safe *only* because [`SeqLock::read`] validates the
+/// sequence counter before calling `assume_init()` on a consistent snapshot written from a valid
+/// `Self`.
+pub unsafe trait SeqLockPayload: Copy {}
+
+macro_rules! impl_seqlock_primitives {
+    ($($t:ty),* $(,)?) => {
+        $(
+            // SAFETY: primitive scalar / NonZero types have zero padding bytes.
+            unsafe impl SeqLockPayload for $t {}
+        )*
+    };
+}
+
+impl_seqlock_primitives!(
+    (),
+    bool,
+    char,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    f32,
+    f64,
+    std::num::NonZeroU8,
+    std::num::NonZeroU16,
+    std::num::NonZeroU32,
+    std::num::NonZeroU64,
+    std::num::NonZeroU128,
+    std::num::NonZeroUsize,
+    std::num::NonZeroI8,
+    std::num::NonZeroI16,
+    std::num::NonZeroI32,
+    std::num::NonZeroI64,
+    std::num::NonZeroI128,
+    std::num::NonZeroIsize,
+);
+
+// SAFETY: `[T; N]` has `size_of::<[T; N]>() == N * size_of::<T>()`, introducing zero inter-element
+// padding when `T: SeqLockPayload` itself has zero padding.
+unsafe impl<T: SeqLockPayload, const N: usize> SeqLockPayload for [T; N] {}
+
+// SAFETY: Homogeneous 2-, 3-, and 4-tuples `(T, T, ...)` have size `K * size_of::<T>()` and
+// alignment `align_of::<T>()`, so they never contain inter-field or trailing padding when `T` is
+// padding-free.
+unsafe impl<T: SeqLockPayload> SeqLockPayload for (T, T) {}
+unsafe impl<T: SeqLockPayload> SeqLockPayload for (T, T, T) {}
+unsafe impl<T: SeqLockPayload> SeqLockPayload for (T, T, T, T) {}
+
+/// Versioned sequence lock for reader-heavy [`SeqLockPayload`] payloads.
 ///
 /// Payload bytes are stored across an array of `AtomicU64` words so concurrent optimistic reads
-/// and exclusive writes perform only atomic memory accesses (zero data-race UB in the Rust/LLVM
-/// memory model). Payloads must not contain uninitialized padding bytes.
-pub struct SeqLock<T: Copy> {
+/// and exclusive writes perform only atomic memory accesses (zero data-race or uninit-padding UB
+/// in the Rust/LLVM memory model).
+///
+/// Heterogeneous tuples/structs with alignment padding (e.g. `(u8, u64)`) intentionally fail to
+/// compile:
+///
+/// ```compile_fail
+/// use airbug_bench::catalog::lockfree::SeqLock;
+/// let _bad = SeqLock::new((1u8, 2u64));
+/// ```
+pub struct SeqLock<T: SeqLockPayload> {
     seq: AtomicU64,
     slots: Box<[AtomicU64]>,
     _marker: std::marker::PhantomData<T>,
 }
 
-// SAFETY: All shared memory accesses go through `AtomicU64`; `T: Copy + Send` can be transferred across threads.
-unsafe impl<T: Copy + Send> Send for SeqLock<T> {}
-unsafe impl<T: Copy + Send> Sync for SeqLock<T> {}
+// SAFETY: All shared memory accesses go through `AtomicU64`; `T: SeqLockPayload + Send` can be
+// transferred across threads.
+unsafe impl<T: SeqLockPayload + Send> Send for SeqLock<T> {}
+unsafe impl<T: SeqLockPayload + Send> Sync for SeqLock<T> {}
 
-impl<T: Copy> SeqLock<T> {
+impl<T: SeqLockPayload> SeqLock<T> {
     const WORDS: usize = std::mem::size_of::<T>().div_ceil(8);
 
     fn encode_words(value: &T, slots: &[AtomicU64]) {
@@ -400,8 +474,8 @@ impl<T: Copy> SeqLock<T> {
             let base = i * 8;
             let len = (byte_len - base).min(8);
             let mut word_bytes = [0u8; 8];
-            // SAFETY: `base + len <= byte_len == size_of::<T>()`, so `src.add(base)` is valid for
-            // `len` bytes and `word_bytes` has capacity 8 >= `len`.
+            // SAFETY: `T: SeqLockPayload` guarantees all `byte_len` bytes of `*value` are
+            // initialized; `base + len <= byte_len == size_of::<T>()` and `word_bytes` has 8 bytes.
             unsafe {
                 std::ptr::copy_nonoverlapping(src.add(base), word_bytes.as_mut_ptr(), len);
             }
@@ -447,12 +521,12 @@ impl<T: Copy> SeqLock<T> {
             if s & 1 == 0
                 && self
                     .seq
-                    .compare_exchange_weak(s, s + 1, AcqRel, Relaxed)
+                    .compare_exchange_weak(s, s.wrapping_add(1), AcqRel, Relaxed)
                     .is_ok()
             {
                 std::sync::atomic::fence(Release);
                 Self::encode_words(&value, &self.slots);
-                self.seq.store(s + 2, Release);
+                self.seq.store(s.wrapping_add(2), Release);
                 return;
             }
             std::hint::spin_loop();

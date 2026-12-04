@@ -209,7 +209,8 @@ pub struct EnergyPerOp {
     pub energy_uj: u64,
     pub wall_ns: u128,
     pub uj_per_op: f64,
-    pub ops_per_joule: f64,
+    /// `None` when `energy_uj == 0` so JSON roundtrips never encounter `Infinity`.
+    pub ops_per_joule: Option<f64>,
     pub avg_watts: f64,
 }
 
@@ -228,9 +229,10 @@ impl EnergyPerOp {
             wall_ns,
             uj_per_op: uj / operations as f64,
             ops_per_joule: if joules > 0.0 {
-                operations as f64 / joules
+                let rate = operations as f64 / joules;
+                rate.is_finite().then_some(rate)
             } else {
-                f64::INFINITY
+                None
             },
             avg_watts: joules / secs,
         })
@@ -334,7 +336,14 @@ mod tests {
 
         let e = EnergyPerOp::from_counters(1_000_000, 500_000, 100_000_000).unwrap();
         assert!((e.uj_per_op - 0.5).abs() < 1e-9);
+        assert_eq!(e.ops_per_joule, Some(2_000_000.0));
         assert!((e.avg_watts - 5.0).abs() < 1e-6);
+
+        let zero_e = EnergyPerOp::from_counters(1_000, 0, 100_000).unwrap();
+        assert_eq!(zero_e.ops_per_joule, None);
+        let json = serde_json::to_string(&zero_e).unwrap();
+        let roundtrip: EnergyPerOp = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, zero_e);
 
         let w = measure_idle_wake_penalty(Duration::from_millis(1), 3);
         assert_eq!(w.trials, 3);

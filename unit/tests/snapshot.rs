@@ -109,7 +109,7 @@ fn size_limits_and_failed_updates_leave_no_lock() {
         snapshots.check("big", "abc"),
         Err(SnapshotError::TooLarge)
     ));
-    std::fs::create_dir_all(dir.0.join("test-small.tmp")).unwrap();
+    std::fs::create_dir_all(dir.0.join("test-small.snap")).unwrap();
     assert!(snapshots.check("small", "a").is_err());
     assert!(!dir.0.join("test-small.lock").exists());
 }
@@ -131,7 +131,7 @@ fn concurrent_snapshot_updates_never_publish_partial_text() {
         })
         .collect();
     let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
-    assert!(results.iter().any(Result::is_ok));
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
     let stored = std::fs::read_to_string(dir.0.join("test-concurrent.snap")).unwrap();
     assert!((0..4).any(|i| stored == format!("value-{i}\n").repeat(1000)));
     assert!(!dir.0.join("test-concurrent.lock").exists());

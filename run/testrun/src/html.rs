@@ -13,11 +13,39 @@ pub fn render(report: &Report) -> String {
         // `</script>` and `<!--` in test output from ending the data block.
         .replace('<', "\\u003c");
     let title = escape_html(&report.title);
-    TEMPLATE
-        .replace("{{AIRBUG_TITLE}}", &title)
-        .replace("/*{{AIRBUG_CSS}}*/", TESTRUN_CSS)
-        .replace("/*{{AIRBUG_JS}}*/", TESTRUN_JS)
-        .replace("{{AIRBUG_DATA}}", &data)
+    render_single_pass(
+        TEMPLATE,
+        &[
+            ("{{AIRBUG_TITLE}}", &title),
+            ("/*{{AIRBUG_CSS}}*/", TESTRUN_CSS),
+            ("/*{{AIRBUG_JS}}*/", TESTRUN_JS),
+            ("{{AIRBUG_DATA}}", &data),
+        ],
+    )
+}
+
+fn render_single_pass(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out =
+        String::with_capacity(template.len() + vars.iter().map(|(_, v)| v.len()).sum::<usize>());
+    let mut rest = template;
+    while !rest.is_empty() {
+        let next = vars
+            .iter()
+            .filter_map(|&(needle, val)| rest.find(needle).map(|pos| (pos, needle, val)))
+            .min_by_key(|&(pos, _, _)| pos);
+        match next {
+            Some((pos, needle, val)) => {
+                out.push_str(&rest[..pos]);
+                out.push_str(val);
+                rest = &rest[pos + needle.len()..];
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn escape_html(value: &str) -> String {
@@ -44,5 +72,14 @@ mod tests {
         assert!(html.contains("&lt;b&gt;t&lt;/b&gt;"));
         assert!(html.contains("AirbugTestRun"));
         assert!(!html.contains("{{AIRBUG_DATA}}"));
+
+        let tricky = Report {
+            title: "{{AIRBUG_DATA}} /*{{AIRBUG_JS}}*/".into(),
+            build_log: Some("SECRET_PAYLOAD".into()),
+            ..Report::default()
+        };
+        let html2 = render(&tricky);
+        assert!(html2.contains("<title>{{AIRBUG_DATA}} /*{{AIRBUG_JS}}*/ · airbug tests</title>"));
+        assert!(!html2.contains("<title>{\"report\""));
     }
 }

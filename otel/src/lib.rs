@@ -640,11 +640,17 @@ fn install_grpc(config: &TelemetryConfig) -> Result<TelemetryHandle, TelemetryEr
             .as_deref(),
     );
 
-    let owned_runtime = if tokio::runtime::Handle::try_current().is_ok() {
-        None
-    } else {
-        Some(tokio::runtime::Runtime::new()?)
-    };
+    // Always run Tonic gRPC I/O on a dedicated background Tokio runtime rather than borrowing
+    // the caller's `Handle::try_current()`. Otherwise, calling `guard.shutdown()` or `drop(guard)`
+    // inside a `current_thread` Tokio runtime (such as `#[tokio::test]`) blocks the single
+    // reactor thread while the OTel batch thread waits for that reactor to drive H2 flush I/O.
+    let owned_runtime = Some(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("airbug-otel-grpc")
+            .enable_all()
+            .build()?,
+    );
     let _enter = owned_runtime.as_ref().map(|rt| rt.enter());
 
     let mut spans = SpanExporter::builder().with_tonic();
@@ -1424,15 +1430,30 @@ mod tests {
     #[tokio::test]
     async fn install_grpc_inside_tokio_runtime_does_not_panic() {
         let _lock = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let start = std::time::Instant::now();
         let guard = install_grpc(
             &TelemetryConfig::new()
                 .service_name("grpc-test")
-                .endpoint("http://127.0.0.1:4317")
+                .endpoint(format!("http://127.0.0.1:{port}"))
+                .timeout(Duration::from_millis(250))
                 .compression(Compression::Gzip)
                 .header("x-airbug-test", "1"),
         )
         .unwrap();
-        drop(guard);
+        traces::in_span("grpc-test", "current-thread-span", || {
+            metrics::add_counter("grpc-test", "grpc_test_total", 1, &[]);
+            logs::emit_log("grpc-test", logs::Severity::Info, "grpc log line");
+        });
+        // Must not deadlock the current_thread Tokio reactor for 3 x 5s shutdown timeouts.
+        let _ = guard.shutdown();
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "gRPC shutdown inside current_thread runtime took {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

@@ -12,16 +12,15 @@ description = "Host sampler (sysinfo + SQLite, optional OTLP export) with an opt
 gui = ["dep:eframe", "dep:egui", "dep:egui_plot", "dep:notify-rust"]
 
 [dependencies]
-eframe = { version = "0.31", optional = true }
-egui = { version = "0.31", optional = true }
-egui_plot = { version = "0.32", optional = true }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"], optional = true }
+egui = { version = "0.38", optional = true }
+egui_plot = { version = "0.39", optional = true }
 sysinfo = "0.33"
 ctrlc = "3"
 rusqlite = { workspace = true }
 crossbeam-channel = "0.5"
 serde = { workspace = true }
 serde_json.workspace = true
-chrono = "0.4"
 notify-rust = { version = "4", optional = true }
 airbug-otel = { path = "../otel" }
 tracing.workspace = true

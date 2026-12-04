@@ -1342,11 +1342,23 @@ fn fire_webhook(url: &str, issue_id: &str, issue: &Issue) {
         "is_regression": issue.is_regression,
         "issue": issue,
     });
-    std::thread::spawn(move || {
-        if let Err(e) = post_json_webhook(&url, &body) {
-            tracing::warn!(error = %e, "issues webhook failed");
-        }
+    static WEBHOOK_TX: OnceLock<std::sync::mpsc::SyncSender<(String, Value)>> = OnceLock::new();
+    let tx = WEBHOOK_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(String, Value)>(128);
+        let _ = std::thread::Builder::new()
+            .name("airbug-hub-webhook".into())
+            .spawn(move || {
+                while let Ok((url, body)) = rx.recv() {
+                    if let Err(e) = post_json_webhook(&url, &body) {
+                        tracing::warn!(error = %e, "issues webhook failed");
+                    }
+                }
+            });
+        tx
     });
+    if tx.try_send((url, body)).is_err() {
+        tracing::warn!("issues webhook queue full; dropping notification");
+    }
 }
 
 fn webhook_client() -> Result<&'static reqwest::blocking::Client> {

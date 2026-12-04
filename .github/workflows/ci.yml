@@ -161,3 +161,12 @@ jobs:
           name: airbug-web-report
           path: target/airbug-report/
           if-no-files-found: warn
+
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --deny yanked

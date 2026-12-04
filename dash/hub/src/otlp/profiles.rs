@@ -295,6 +295,8 @@ fn empty_flame_root() -> FlameNode {
     }
 }
 
+const MAX_FLAME_DEPTH: usize = 256;
+
 fn build_flamechart(samples: &[DecodedSample]) -> FlameNode {
     let mut root = empty_flame_root();
     for sample in samples {
@@ -303,48 +305,61 @@ fn build_flamechart(samples: &[DecodedSample]) -> FlameNode {
             continue;
         }
         root.value = root.value.saturating_add(v);
-        insert_stack(&mut root, &sample.frames, v);
+        if sample.frames.len() <= MAX_FLAME_DEPTH {
+            insert_stack(&mut root, &sample.frames, v);
+        } else {
+            let mut capped = sample.frames[..MAX_FLAME_DEPTH - 1].to_vec();
+            capped.push(ResolvedFrame {
+                name: format!(
+                    "… ({} deeper frames folded)",
+                    sample.frames.len() - (MAX_FLAME_DEPTH - 1)
+                ),
+                file: String::new(),
+                line: 0,
+            });
+            insert_stack(&mut root, &capped, v);
+        }
     }
     sort_flame_tree(&mut root);
     root
 }
 
-fn insert_stack(node: &mut FlameNode, frames: &[ResolvedFrame], value: i64) {
-    let Some((head, tail)) = frames.split_first() else {
-        return;
-    };
-    let child_pos = node
-        .children
-        .iter()
-        .position(|c| c.name == head.name && c.file == head.file && c.line == head.line);
-    let idx = match child_pos {
-        Some(i) => i,
-        None => {
-            node.children.push(FlameNode {
-                name: head.name.clone(),
-                file: head.file.clone(),
-                line: head.line,
-                value: 0,
-                self_value: 0,
-                children: Vec::new(),
-            });
-            node.children.len() - 1
+fn insert_stack(mut node: &mut FlameNode, frames: &[ResolvedFrame], value: i64) {
+    for (depth_idx, head) in frames.iter().enumerate() {
+        let child_pos = node
+            .children
+            .iter()
+            .position(|c| c.name == head.name && c.file == head.file && c.line == head.line);
+        let idx = match child_pos {
+            Some(i) => i,
+            None => {
+                node.children.push(FlameNode {
+                    name: head.name.clone(),
+                    file: head.file.clone(),
+                    line: head.line,
+                    value: 0,
+                    self_value: 0,
+                    children: Vec::new(),
+                });
+                node.children.len() - 1
+            }
+        };
+        node = &mut node.children[idx];
+        node.value = node.value.saturating_add(value);
+        if depth_idx + 1 == frames.len() {
+            node.self_value = node.self_value.saturating_add(value);
         }
-    };
-    let child = &mut node.children[idx];
-    child.value = child.value.saturating_add(value);
-    if tail.is_empty() {
-        child.self_value = child.self_value.saturating_add(value);
-    } else {
-        insert_stack(child, tail, value);
     }
 }
 
-fn sort_flame_tree(node: &mut FlameNode) {
-    node.children
-        .sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.name.cmp(&b.name)));
-    for child in &mut node.children {
-        sort_flame_tree(child);
+fn sort_flame_tree(root: &mut FlameNode) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        node.children
+            .sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.name.cmp(&b.name)));
+        for child in &mut node.children {
+            stack.push(child);
+        }
     }
 }
 
@@ -736,14 +751,15 @@ fn resolve_sample_frames(
 
     if len > 0 {
         if !profile_loc_indices.is_empty() {
-            let end = (start + len).min(profile_loc_indices.len());
+            let end = start.saturating_add(len).min(profile_loc_indices.len());
             for &li in &profile_loc_indices[start.min(end)..end] {
                 if li >= 0 {
                     loc_ids.push(li as usize);
                 }
             }
-        } else {
-            for li in start..(start + len) {
+        } else if let Some(loc_table) = location_table {
+            let end = start.saturating_add(len).min(loc_table.len());
+            for li in start.min(end)..end {
                 loc_ids.push(li);
             }
         }

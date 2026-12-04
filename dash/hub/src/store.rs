@@ -185,10 +185,18 @@ fn announced_bench_runs(root: &Path, seen: &mut HashSet<String>) -> Vec<RunItem>
     airbug_run::store::list(&runs_dir(root), KIND_BENCH)
         .into_iter()
         .filter_map(|(dir, manifest)| {
-            let artifacts = manifest.artifacts.as_deref().map(PathBuf::from);
+            let artifacts = manifest
+                .artifacts
+                .as_deref()
+                .and_then(|raw| resolve_artifacts_dir(root, raw));
             let under = artifacts
                 .as_deref()
-                .and_then(|a| a.strip_prefix(&bench_store).ok())
+                .and_then(|a| {
+                    bench_store
+                        .canonicalize()
+                        .ok()
+                        .and_then(|bs| a.strip_prefix(&bs).ok().map(Path::to_path_buf))
+                })
                 .map(|p| p.display().to_string().replace('\\', "/"));
             if let Some(under) = &under
                 && !seen.insert(under.clone())
@@ -268,25 +276,59 @@ pub fn artifact_file(root: &Path, id: &str, rel: &str) -> Option<PathBuf> {
     if manifest.kind != KIND_BENCH {
         return None;
     }
-    let dir = PathBuf::from(manifest.artifacts?).canonicalize().ok()?;
-    if !plausible_artifacts_dir(&dir) || rel.split('/').any(|seg| seg.starts_with('.')) {
+    if rel.split('/').any(|seg| seg.starts_with('.')) {
         return None;
     }
+    let dir = resolve_artifacts_dir(root, manifest.artifacts.as_deref()?)?;
     let path = dir.join(rel).canonicalize().ok()?;
     (path.starts_with(&dir) && path.is_file()).then_some(path)
 }
 
-/// The manifest names the artifacts root, and any local process can write a manifest.
-/// Refuse roots that would expose a whole tree: `/`, the home directory or one of its
-/// ancestors. Hidden files are refused separately (`.ssh`, `.env`, …).
-fn plausible_artifacts_dir(dir: &Path) -> bool {
-    if dir.parent().is_none() {
-        return false;
+/// Resolve and validate an `artifacts` directory declared by a bench `manifest.json`.
+///
+/// Relative paths are resolved against `root` (never the hub process's incidental CWD).
+/// To prevent arbitrary filesystem disclosure (e.g. `~/.ssh`, `~/.aws`, `/etc`), the
+/// canonicalized directory must reside strictly inside the hub's workspace `root` or inside
+/// a subdirectory of the OS temporary directory, and its tail under that base must not
+/// traverse hidden dot-directories (except `.airbug-bench`).
+pub(crate) fn resolve_artifacts_dir(root: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.is_empty() {
+        return None;
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .and_then(|h| PathBuf::from(h).canonicalize().ok());
-    !home.is_some_and(|home| home.starts_with(dir))
+    let candidate = Path::new(raw);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        root.join(candidate)
+    };
+    let dir = joined.canonicalize().ok()?;
+    if !dir.is_dir() || dir.parent().is_none() {
+        return None;
+    }
+    let no_hidden_tail = |tail: &Path| {
+        tail.components().all(|c| match c {
+            std::path::Component::Normal(os) => {
+                let s = os.to_string_lossy();
+                !s.starts_with('.') || s == ".airbug-bench"
+            }
+            _ => false,
+        })
+    };
+    if let Ok(canon_root) = root.canonicalize()
+        && let Ok(tail) = dir.strip_prefix(&canon_root)
+        && !tail.as_os_str().is_empty()
+        && no_hidden_tail(tail)
+    {
+        return Some(dir);
+    }
+    if let Ok(canon_tmp) = std::env::temp_dir().canonicalize()
+        && let Ok(tail) = dir.strip_prefix(&canon_tmp)
+        && !tail.as_os_str().is_empty()
+        && no_hidden_tail(tail)
+    {
+        return Some(dir);
+    }
+    None
 }
 
 /// `"1712345678s unix"` or ISO-8601 (`YYYY-MM-DDTHH:MM:SS(.mmm)Z`) → milliseconds.
@@ -797,13 +839,13 @@ mod tests {
         fs::write(out.join(".env"), "SECRET=1").unwrap();
         assert!(served(".env").is_none());
 
-        // A manifest any local process can write must not turn `/` into the served root.
+        // A manifest any local process can write must not turn `/` or `~/.ssh` into the served root.
         let wide = runs_dir(&root).join("bench-3-4");
         fs::create_dir_all(&wide).unwrap();
         let manifest = Manifest {
             run_id: "bench-3-4".into(),
             artifacts: Some("/".into()),
-            ..manifest
+            ..manifest.clone()
         };
         fs::write(
             wide.join("manifest.json"),
@@ -811,6 +853,23 @@ mod tests {
         )
         .unwrap();
         assert!(artifact_file(&root, "bench-3-4", "etc/hosts").is_none());
+
+        let hidden_dir = root.join(".ssh");
+        fs::create_dir_all(&hidden_dir).unwrap();
+        fs::write(hidden_dir.join("id_ed25519"), "PRIVATE").unwrap();
+        let sneak = runs_dir(&root).join("bench-5-6");
+        fs::create_dir_all(&sneak).unwrap();
+        let sneak_manifest = Manifest {
+            run_id: "bench-5-6".into(),
+            artifacts: Some(".ssh".into()),
+            ..manifest
+        };
+        fs::write(
+            sneak.join("manifest.json"),
+            serde_json::to_vec(&sneak_manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(artifact_file(&root, "bench-5-6", "id_ed25519").is_none());
         let _ = fs::remove_dir_all(&root);
     }
 

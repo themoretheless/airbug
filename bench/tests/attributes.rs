@@ -3401,3 +3401,20 @@ fn fixture_attributes_and_combined_async_threads_work() {
             .any(|c| c.id.contains("combined_async_threads_direct/threads=2"))
     );
 }
+
+#[derive(Clone, Copy, Debug)]
+struct LifetimePacket<'a>(&'a [u8]);
+
+#[airbug_bench::bench(args = [LifetimePacket(b"abc"), LifetimePacket(b"hello")])]
+fn lifetime_value_arg<'a>(pkt: LifetimePacket<'a>) -> usize {
+    pkt.0.len()
+}
+
+#[test]
+fn lifetime_parameterized_non_reference_args_compile_and_execute() {
+    let mut suite = Suite::new("lifetime_args");
+    suite.config(fast_config());
+    register_lifetime_value_arg(&mut suite);
+    let run = suite.run("").unwrap();
+    assert_eq!(run.cases.len(), 2);
+}

@@ -109,6 +109,8 @@ fn plan_from(manifest: &Manifest, report: &LightReport, failed_only: bool) -> Re
             "this run was recorded before reruns were supported; start it from the terminal",
         ));
     }
+    validate_cargo_args(&manifest.cargo_args)?;
+    validate_test_args(&manifest.test_args)?;
     let nextest = manifest.runner == RUNNER_NEXTEST;
     let base_title = manifest
         .title
@@ -162,6 +164,13 @@ fn plan_from(manifest: &Manifest, report: &LightReport, failed_only: bool) -> Re
         test_args.retain(|a| a != "--exact");
         test_args.push("--exact".into());
         let mut names: Vec<&str> = picked.iter().map(|t| t.name.as_str()).collect();
+        for &n in &names {
+            if n.starts_with('-') {
+                return Err(HubError::msg(format!(
+                    "refusing rerun with option-like test name `{n}`"
+                )));
+            }
+        }
         names.sort_unstable();
         names.dedup();
         test_args.extend(names.into_iter().map(str::to_string));
@@ -175,6 +184,102 @@ fn plan_from(manifest: &Manifest, report: &LightReport, failed_only: bool) -> Re
         tests: picked.len(),
         truncated,
     })
+}
+
+/// Reject dangerous `cargo` / `nextest` flags in an imported `manifest.json` that could redirect
+/// builds or execute arbitrary commands (`--config`, `-Z`, `--manifest-path`, `--target-dir`, etc.).
+fn validate_cargo_args(args: &[String]) -> Result<()> {
+    const ALLOWED_NO_VAL: &[&str] = &[
+        "--workspace",
+        "--all",
+        "--lib",
+        "--bins",
+        "--examples",
+        "--tests",
+        "--benches",
+        "--all-targets",
+        "--doc",
+        "--no-run",
+        "--no-fail-fast",
+        "--all-features",
+        "--no-default-features",
+        "--release",
+        "--locked",
+        "--frozen",
+        "--offline",
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+    ];
+    const ALLOWED_WITH_VAL: &[&str] = &[
+        "-p",
+        "--package",
+        "--exclude",
+        "--bin",
+        "--example",
+        "--test",
+        "--bench",
+        "-F",
+        "--features",
+        "--profile",
+        "--target",
+        "-j",
+        "--jobs",
+        "--color",
+        "--message-format",
+        "-E",
+        "--filterset",
+        "--filter-expr",
+        "--partition",
+        "--retries",
+        "--status-level",
+        "--final-status-level",
+        "--failure-output",
+        "--success-output",
+    ];
+    let mut expect_val = false;
+    for arg in args {
+        if expect_val {
+            expect_val = false;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            continue;
+        }
+        if ALLOWED_NO_VAL.contains(&arg.as_str()) {
+            continue;
+        }
+        if ALLOWED_WITH_VAL.contains(&arg.as_str()) {
+            expect_val = true;
+            continue;
+        }
+        if ALLOWED_WITH_VAL
+            .iter()
+            .any(|f| arg.strip_prefix(f).is_some_and(|r| r.starts_with('=')))
+        {
+            continue;
+        }
+        return Err(HubError::msg(format!(
+            "refusing rerun with unsupported cargo flag `{arg}`"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_test_args(args: &[String]) -> Result<()> {
+    const FORBIDDEN_TEST_FLAGS: &[&str] = &["--logfile", "-Z"];
+    for arg in args {
+        if FORBIDDEN_TEST_FLAGS
+            .iter()
+            .any(|&f| arg == f || arg.strip_prefix(f).is_some_and(|r| r.starts_with('=')))
+        {
+            return Err(HubError::msg(format!(
+                "refusing rerun with unsupported test binary flag `{arg}`"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Options of the test binaries, without positional filters (a failed-only rerun brings its
@@ -501,5 +606,17 @@ mod tests {
             ),
             ["-p"]
         );
+
+        let mut injected = manifest(RUNNER_CARGO_TEST);
+        injected.cargo_args = vec!["--config".into(), "build.rustc-wrapper=\"/bin/sh\"".into()];
+        assert!(plan_from(&injected, &report(), false).is_err());
+
+        let mut dash_test = report();
+        dash_test.tests.push(LightTest {
+            suite: "demo::it".into(),
+            name: "--logfile=/tmp/pwn".into(),
+            status: TestStatus::Failed,
+        });
+        assert!(plan_from(&manifest(RUNNER_CARGO_TEST), &dash_test, true).is_err());
     }
 }

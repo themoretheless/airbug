@@ -702,6 +702,13 @@
       return n;
     }
 
+    const hasSafeHttpUrl = u => typeof u === "string" && /^https?:\/\//i.test(u.trim());
+    const hasSafeRelHref = u =>
+      typeof u === "string" &&
+      !u.includes("\\") &&
+      !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u.trim()) &&
+      !u.trim().startsWith("//");
+
     function testDetail(t) {
       const parts = [];
       const m = t.meta || {};
@@ -721,8 +728,8 @@
       }
       if (m.links && m.links.length) {
         const linksHtml = m.links.map(l =>
-          l.url
-            ? `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.kind)}:${esc(l.id)} ↗</a>`
+          l.url && hasSafeHttpUrl(l.url)
+            ? `<a href="${esc(l.url.trim())}" target="_blank" rel="noopener">${esc(l.kind)}:${esc(l.id)} ↗</a>`
             : `<code>${esc(l.kind)}:${esc(l.id)}</code>`
         ).join(" · ");
         metaRows.push(`<span><b>Links:</b> ${linksHtml}</span>`);
@@ -796,12 +803,15 @@
 
     function attachments(list) {
       return `<div class="atr-atts">${list.map(a => {
-        const href = a.href || files() + "events/" + encodeURIComponent(a.file);
-        const key = a.href || a.file;
+        const rawHref = a.href && (hasSafeRelHref(a.href) || hasSafeHttpUrl(a.href))
+          ? a.href.trim()
+          : null;
+        const href = rawHref || (files() + "events/" + encodeURIComponent(a.file || ""));
+        const key = rawHref || a.file;
         const loaded = state.attachmentText.get(key);
         const view = isText(a.media_type)
           ? `<button type="button" data-view="${esc(key)}">${loaded != null ? "hide" : "view"}</button>` : "";
-        return `<div class="atr-att">📎 <a href="${esc(href)}" download="${esc(a.name)}">${esc(a.name)}</a>
+        return `<div class="atr-att">📎 <a href="${esc(href)}" download="${esc(a.name)}" rel="noopener">${esc(a.name)}</a>
           <span class="atr-count">${esc(a.media_type)} · ${esc(a.size)} B</span>${view}
           ${loaded != null ? `<pre>${esc(loaded)}</pre>` : ""}</div>`;
       }).join("")}</div>`;

@@ -10,10 +10,34 @@ use crate::{
 use std::{
     net::{TcpListener, TcpStream},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::Duration,
 };
+
+const MAX_CONCURRENT_HTTP_CONNECTIONS: usize = 256;
+
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn try_acquire_slot(active: &Arc<AtomicUsize>, limit: usize) -> Option<ConnectionSlot> {
+    let mut cur = active.load(Ordering::Acquire);
+    while cur < limit {
+        match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(ConnectionSlot(Arc::clone(active))),
+            Err(actual) => cur = actual,
+        }
+    }
+    None
+}
 
 #[derive(Clone, Default)]
 #[allow(dead_code)]
@@ -37,16 +61,31 @@ pub fn serve_listener(listener: TcpListener, app: Arc<HubApp>) -> std::io::Resul
     if let Some(url) = app.webhook.as_deref() {
         tracing::info!(%url, "issues webhook configured");
     }
+    let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        let Some(slot) = try_acquire_slot(&active, MAX_CONCURRENT_HTTP_CONNECTIONS) else {
+            let _ = http::respond_err(
+                &mut stream,
+                "503 Service Unavailable",
+                &HubError::msg("too many concurrent connections"),
+            );
+            continue;
+        };
         let app = Arc::clone(&app);
-        thread::spawn(move || {
-            if let Err(err) = handle(&mut stream, &app) {
-                tracing::debug!(error = %err, "request handler error");
-            }
-        });
+        if let Err(err) = thread::Builder::new()
+            .name("airbug-hub-http".into())
+            .spawn(move || {
+                let _slot = slot;
+                if let Err(err) = handle(&mut stream, &app) {
+                    tracing::debug!(error = %err, "request handler error");
+                }
+            })
+        {
+            tracing::warn!(error = %err, "failed to spawn hub request thread");
+        }
     }
     Ok(())
 }
@@ -336,12 +375,26 @@ fn handle_api(
             handle_delete_debug_image(stream, app, req, debug_id)
         }
         ("POST", "/symbolicate") => handle_symbolicate_event(stream, app, req),
-        ("GET", p) if p.starts_with("/runs/") && p.ends_with("/junit.xml") => {
-            let id = &p["/runs/".len()..p.len() - "/junit.xml".len()];
+        ("GET", p)
+            if p.strip_prefix("/runs/")
+                .and_then(|s| s.strip_suffix("/junit.xml"))
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            let id = p
+                .strip_prefix("/runs/")
+                .and_then(|s| s.strip_suffix("/junit.xml"))
+                .unwrap_or("");
             handle_run_junit(stream, app, id)
         }
-        ("GET", p) if p.starts_with("/runs/") && p.ends_with("/progress.jsonl") => {
-            let id = &p["/runs/".len()..p.len() - "/progress.jsonl".len()];
+        ("GET", p)
+            if p.strip_prefix("/runs/")
+                .and_then(|s| s.strip_suffix("/progress.jsonl"))
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            let id = p
+                .strip_prefix("/runs/")
+                .and_then(|s| s.strip_suffix("/progress.jsonl"))
+                .unwrap_or("");
             crate::stream::handle_run_progress_jsonl(stream, app, id)
         }
         ("GET", p) if p.starts_with("/runs/") => {
@@ -359,12 +412,17 @@ fn handle_api(
                 }
             }
         }
-        ("POST", p) if p.starts_with("/runs/") && p.ends_with("/rerun") => handle_rerun(
-            stream,
-            app,
-            req,
-            &p["/runs/".len()..p.len() - "/rerun".len()],
-        ),
+        ("POST", p)
+            if p.strip_prefix("/runs/")
+                .and_then(|s| s.strip_suffix("/rerun"))
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            let id = p
+                .strip_prefix("/runs/")
+                .and_then(|s| s.strip_suffix("/rerun"))
+                .unwrap_or("");
+            handle_rerun(stream, app, req, id)
+        }
         ("GET", "/tests/analytics") => {
             let window = http::query_usize(&req.query, "window", 20).clamp(1, 100);
             http::respond_json(
@@ -384,8 +442,15 @@ fn handle_api(
         ("GET", "/resources") => {
             http::respond_json(stream, "200 OK", &app.resources.list_resources())
         }
-        ("GET", p) if p.starts_with("/resources/") && p.ends_with("/logs") => {
-            let name = &p["/resources/".len()..p.len() - "/logs".len()];
+        ("GET", p)
+            if p.strip_prefix("/resources/")
+                .and_then(|s| s.strip_suffix("/logs"))
+                .is_some_and(|name| !name.is_empty()) =>
+        {
+            let name = p
+                .strip_prefix("/resources/")
+                .and_then(|s| s.strip_suffix("/logs"))
+                .unwrap_or("");
             let tail = http::query_usize(&req.query, "tail", 500).clamp(1, 2000);
             match app.resources.logs(name, tail) {
                 Ok(val) => http::respond_json(stream, "200 OK", &val),
@@ -425,8 +490,15 @@ fn handle_api(
         ),
         ("POST", "/bench/launch") => handle_bench_launch(stream, app, req),
         ("POST", "/bench/runs") => handle_create_run(stream, app, req),
-        ("POST", p) if p.starts_with("/bench/runs/") && p.ends_with("/cancel") => {
-            let id = &p["/bench/runs/".len()..p.len() - "/cancel".len()];
+        ("POST", p)
+            if p.strip_prefix("/bench/runs/")
+                .and_then(|s| s.strip_suffix("/cancel"))
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            let id = p
+                .strip_prefix("/bench/runs/")
+                .and_then(|s| s.strip_suffix("/cancel"))
+                .unwrap_or("");
             handle_bench_cancel(stream, app, req, id)
         }
         ("GET", "/bench/compare") => {
@@ -998,9 +1070,15 @@ fn handle_run_junit(stream: &mut TcpStream, app: &HubApp, id: &str) -> std::io::
         .join(&resolved_id)
         .join("junit.xml");
     if junit_file.is_file()
-        && let Ok(xml) = std::fs::read_to_string(&junit_file)
+        && let Ok(xml) = std::fs::read(&junit_file)
     {
-        return http::respond(stream, "200 OK", "application/xml; charset=utf-8", &xml);
+        return http::respond_bytes_with(
+            stream,
+            "200 OK",
+            "application/xml; charset=utf-8",
+            &xml,
+            "Content-Security-Policy: sandbox\r\n",
+        );
     }
     let detail = match store::test_run_detail(&app.paths.root, &resolved_id, false) {
         Ok(detail) => detail,
@@ -1018,7 +1096,13 @@ fn handle_run_junit(stream: &mut TcpStream, app: &HubApp, id: &str) -> std::io::
         Err(e) => return http::respond_err(stream, "500 Internal Server Error", &e.into()),
     };
     let xml = airbug_testrun::junit::render_junit_xml(&report);
-    http::respond(stream, "200 OK", "application/xml; charset=utf-8", &xml)
+    http::respond_bytes_with(
+        stream,
+        "200 OK",
+        "application/xml; charset=utf-8",
+        xml.as_bytes(),
+        "Content-Security-Policy: sandbox\r\n",
+    )
 }
 
 fn handle_post_test_rules(
@@ -1120,20 +1204,17 @@ fn handle_session_ingest(
 /// `/runs/<id>/<file>` — files of a test run (`index.html`, `output.log`, `events/…`);
 /// `/runs/<id>/files/<file>` — files of a bench session's output directory.
 fn serve_run_file(stream: &mut TcpStream, app: &HubApp, rest: &str) -> std::io::Result<()> {
-    let mut sandboxed = false;
     let found = rest.split_once('/').and_then(|(id, rel)| {
         if let Some(artifact) = rel.strip_prefix("files/") {
-            sandboxed = true;
             return store::artifact_file(&app.paths.root, id, artifact);
         }
         let rel = if rel.is_empty() { "index.html" } else { rel };
         store::run_file(&app.paths.root, id, rel)
     });
     match found {
-        // Bench output is written by the benchmarked program: keep its pages out of the
-        // hub's origin so their scripts cannot call the hub's process-starting endpoints.
-        Some(path) if sandboxed => serve_file_sandboxed(stream, &path),
-        Some(path) => serve_file(stream, &path),
+        // Keep standalone run/bench artifact pages out of the hub's origin so untrusted
+        // HTML/SVG/XML files cannot invoke the hub's process-starting endpoints.
+        Some(path) => serve_file_sandboxed(stream, &path),
         None => http::respond(
             stream,
             "404 Not Found",
@@ -1153,7 +1234,7 @@ fn serve_unit_report(stream: &mut TcpStream, root: &Path, name: &str) -> std::io
             "missing",
         );
     };
-    serve_file(stream, &path)
+    serve_file_sandboxed(stream, &path)
 }
 
 fn serve_bench_artifact(stream: &mut TcpStream, root: &Path, rel: &str) -> std::io::Result<()> {

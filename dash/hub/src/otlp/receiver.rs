@@ -914,6 +914,14 @@ impl Drop for BuiltinCollector {
 }
 
 fn run_builtin_http(listener: TcpListener, app: Arc<HubApp>, stop: Arc<AtomicBool>) {
+    const MAX_CONCURRENT_OTLP_HTTP: usize = 128;
+    struct OtlpSlot(Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for OtlpSlot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Release);
+        }
+    }
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -923,67 +931,97 @@ fn run_builtin_http(listener: TcpListener, app: Arc<HubApp>, stop: Arc<AtomicBoo
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-        let app = Arc::clone(&app);
-        thread::spawn(move || {
-            let Ok(req) = http::read_request(&mut stream) else {
-                return;
-            };
-            if !req.is_local_host() {
-                let _ = http::respond_err(
-                    &mut stream,
-                    "403 Forbidden",
-                    &HubError::msg("non-local Host header rejected"),
-                );
-                return;
+        let slot = {
+            let mut cur = active.load(Ordering::Acquire);
+            let mut acquired = None;
+            while cur < MAX_CONCURRENT_OTLP_HTTP {
+                match active.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        acquired = Some(OtlpSlot(Arc::clone(&active)));
+                        break;
+                    }
+                    Err(actual) => cur = actual,
+                }
             }
-            if req.length_required {
-                let _ = http::respond_err(
-                    &mut stream,
-                    "411 Length Required",
-                    &HubError::msg(
-                        "send the body with Content-Length; chunked bodies are not supported",
-                    ),
-                );
-                return;
-            }
-            if req.body_too_large {
-                let _ = http::respond_err(
-                    &mut stream,
-                    "413 Payload Too Large",
-                    &HubError::msg("OTLP request body exceeds maximum allowed size"),
-                );
-                return;
-            }
-            if req.method == "POST" && !req.allows_browser_post() {
-                let _ = http::respond_err(
-                    &mut stream,
-                    "403 Forbidden",
-                    &HubError::msg("cross-origin browser POST rejected"),
-                );
-                return;
-            }
-            if req.method == "POST"
-                && let Some(sig) = OtlpSignal::from_http_path(&req.path)
-            {
-                let _ = handle_http_otlp(&mut stream, &app, &req, sig);
-                return;
-            }
-            if req.method == "GET" && (req.path == "/" || req.path == "/healthz") {
-                let _ = http::respond_json(
-                    &mut stream,
-                    "200 OK",
-                    &serde_json::json!({"ok": true, "receiver": "airbug-hub-builtin-otlp"}),
-                );
-                return;
-            }
+            acquired
+        };
+        let Some(slot) = slot else {
             let _ = http::respond_err(
                 &mut stream,
-                "404 Not Found",
-                &HubError::msg(
-                    "expected POST /v1/{traces,metrics,logs} or /v1development/profiles",
-                ),
+                "503 Service Unavailable",
+                &HubError::msg("too many concurrent OTLP HTTP connections"),
             );
-        });
+            continue;
+        };
+        let app = Arc::clone(&app);
+        let _ = thread::Builder::new()
+            .name("airbug-otlp-http".into())
+            .spawn(move || {
+                let _slot = slot;
+                let Ok(req) = http::read_request(&mut stream) else {
+                    return;
+                };
+                if !req.is_local_host() {
+                    let _ = http::respond_err(
+                        &mut stream,
+                        "403 Forbidden",
+                        &HubError::msg("non-local Host header rejected"),
+                    );
+                    return;
+                }
+                if req.length_required {
+                    let _ = http::respond_err(
+                        &mut stream,
+                        "411 Length Required",
+                        &HubError::msg(
+                            "send the body with Content-Length; chunked bodies are not supported",
+                        ),
+                    );
+                    return;
+                }
+                if req.body_too_large {
+                    let _ = http::respond_err(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        &HubError::msg("OTLP request body exceeds maximum allowed size"),
+                    );
+                    return;
+                }
+                if req.method == "POST" && !req.allows_browser_post() {
+                    let _ = http::respond_err(
+                        &mut stream,
+                        "403 Forbidden",
+                        &HubError::msg("cross-origin browser POST rejected"),
+                    );
+                    return;
+                }
+                if req.method == "POST"
+                    && let Some(sig) = OtlpSignal::from_http_path(&req.path)
+                {
+                    let _ = handle_http_otlp(&mut stream, &app, &req, sig);
+                    return;
+                }
+                if req.method == "GET" && (req.path == "/" || req.path == "/healthz") {
+                    let _ = http::respond_json(
+                        &mut stream,
+                        "200 OK",
+                        &serde_json::json!({"ok": true, "receiver": "airbug-hub-builtin-otlp"}),
+                    );
+                    return;
+                }
+                let _ = http::respond_err(
+                    &mut stream,
+                    "404 Not Found",
+                    &HubError::msg(
+                        "expected POST /v1/{traces,metrics,logs} or /v1development/profiles",
+                    ),
+                );
+            });
     }
 }
 

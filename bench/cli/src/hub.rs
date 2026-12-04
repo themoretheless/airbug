@@ -17,6 +17,7 @@ pub struct RegisterResponse {
 }
 
 pub fn register(hub_base: &str, title: &str, command: Option<&str>) -> Result<RegisterResponse> {
+    const MAX_HUB_RESPONSE_BYTES: usize = 1024 * 1024;
     let base = hub_base.trim_end_matches('/');
     let url = format!("{base}/api/v1/bench/runs");
     let body = serde_json::json!({
@@ -31,17 +32,37 @@ pub fn register(hub_base: &str, title: &str, command: Option<&str>) -> Result<Re
         format!("{host}:{port}")
     };
     let mut stream = connect(&host, port)?;
-    stream.set_read_timeout(Some(RESPONSE_BUDGET))?;
+    let deadline = Instant::now() + RESPONSE_BUDGET;
+    stream.set_write_timeout(Some(RESPONSE_BUDGET))?;
+    // Send HTTP/1.0 so intermediaries and servers never frame the response with
+    // `Transfer-Encoding: chunked`.
     write!(
         stream,
-        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {path} HTTP/1.0\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(&body)?;
-    let mut buf = Vec::new();
-    stream
-        .read_to_end(&mut buf)
-        .map_err(|e| error(format!("hub register: {host_header} gave no response: {e}")))?;
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    loop {
+        let now = Instant::now();
+        let Some(remaining) = deadline.checked_duration_since(now) else {
+            return Err(error(format!(
+                "hub register: {host_header} gave no response within {RESPONSE_BUDGET:?}"
+            )));
+        };
+        stream.set_read_timeout(Some(remaining))?;
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| error(format!("hub register: {host_header} gave no response: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > MAX_HUB_RESPONSE_BYTES {
+            return Err(error("hub register: response exceeded 1 MiB limit"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
     let text = String::from_utf8_lossy(&buf);
     let Some(idx) = text.find("\r\n\r\n") else {
         return Err(error("hub register: malformed HTTP response"));
@@ -118,6 +139,14 @@ fn connect(host: &str, port: u16) -> Result<TcpStream> {
 }
 
 fn parse_http_url(url: &str) -> Result<(String, u16, String)> {
+    if url
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(error(
+            "invalid hub URL: control or whitespace characters are not allowed",
+        ));
+    }
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| error("AIRBUG_HUB / --hub must be http://127.0.0.1:…"))?;
@@ -255,7 +284,7 @@ mod tests {
             let (mut socket, _) = listener.accept().expect("a registration");
             let head = read_request(&mut socket);
             assert!(
-                head.starts_with("POST /api/v1/bench/runs HTTP/1.1"),
+                head.starts_with("POST /api/v1/bench/runs HTTP/1.0"),
                 "unexpected request head: {head}"
             );
             socket
@@ -320,6 +349,8 @@ mod tests {
             ("::1".into(), 80, "/status".into())
         );
         assert!(parse_http_url("http://[::1:8790/").is_err());
+        assert!(parse_http_url("http://127.0.0.1:8790/bad\r\nInjected: 1").is_err());
+        assert!(parse_http_url("http://127.0.0.1:8790/with space").is_err());
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a stand-in hub");
         let port = listener.local_addr().expect("stand-in hub addr").port();

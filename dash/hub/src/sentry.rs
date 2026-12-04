@@ -40,7 +40,14 @@ pub fn handle_sentry_http(
 ) -> std::io::Result<()> {
     let raw = match decode_body(req) {
         Ok(bytes) => bytes,
-        Err(e) => return http::respond_err(stream, "400 Bad Request", &e),
+        Err(e) => {
+            let status = if e.to_string().contains("exceeds") {
+                "413 Payload Too Large"
+            } else {
+                "400 Bad Request"
+            };
+            return http::respond_err(stream, status, &e);
+        }
     };
 
     match kind {
@@ -70,11 +77,17 @@ fn decode_body(req: &Request) -> Result<Vec<u8>> {
     if !is_gzip {
         return Ok(req.body.clone());
     }
-    let mut decoder = GzDecoder::new(req.body.as_slice()).take(MAX_OTLP_DECOMPRESSED_BYTES as u64);
+    let mut decoder =
+        GzDecoder::new(req.body.as_slice()).take((MAX_OTLP_DECOMPRESSED_BYTES + 1) as u64);
     let mut out = Vec::new();
     decoder
         .read_to_end(&mut out)
         .map_err(|e| HubError::msg(format!("invalid gzip payload: {e}")))?;
+    if out.len() > MAX_OTLP_DECOMPRESSED_BYTES {
+        return Err(HubError::msg(format!(
+            "decompressed sentry envelope exceeds {MAX_OTLP_DECOMPRESSED_BYTES} bytes"
+        )));
+    }
     Ok(out)
 }
 
@@ -141,8 +154,10 @@ pub fn parse_envelope_bytes(
             .and_then(Value::as_str)
             .unwrap_or("event");
         let payload_bytes = if let Some(len) = item_hdr.get("length").and_then(Value::as_u64) {
-            let len = len as usize;
-            let end = (pos + len).min(raw.len());
+            let end = usize::try_from(len)
+                .ok()
+                .and_then(|l| pos.checked_add(l))
+                .map_or(raw.len(), |e| e.min(raw.len()));
             let slice = raw[pos..end].to_vec();
             pos = end;
             if pos < raw.len() && raw[pos] == b'\r' {

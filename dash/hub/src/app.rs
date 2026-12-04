@@ -172,12 +172,21 @@ impl HubApp {
         let Some(url) = self.upstream() else {
             return;
         };
-        let payload = event.clone();
-        let _ = std::thread::Builder::new()
-            .name("airbug-hub-relay".into())
-            .spawn(move || {
-                let _ = relay_client().post(&url).json(&payload).send();
-            });
+        static RELAY_TX: std::sync::OnceLock<
+            std::sync::mpsc::SyncSender<(String, airbug_err::Event)>,
+        > = std::sync::OnceLock::new();
+        let tx = RELAY_TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(String, airbug_err::Event)>(256);
+            let _ = std::thread::Builder::new()
+                .name("airbug-hub-relay".into())
+                .spawn(move || {
+                    while let Ok((url, payload)) = rx.recv() {
+                        let _ = relay_client().post(&url).json(&payload).send();
+                    }
+                });
+            tx
+        });
+        let _ = tx.try_send((url, event.clone()));
     }
 
     pub fn append_event_envelope(&self, envelope: &EventEnvelope) -> std::io::Result<()> {

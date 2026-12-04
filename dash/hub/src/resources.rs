@@ -829,6 +829,7 @@ fn topo_sort(map: &BTreeMap<String, ManagedRuntime>) -> Vec<String> {
 }
 
 fn run_docker_ps(root: &Path) -> Vec<Value> {
+    use std::io::Read;
     let Ok(mut child) = Command::new("docker")
         .args(["ps", "--format", "{{json .}}"])
         .stdin(Stdio::null())
@@ -838,7 +839,17 @@ fn run_docker_ps(root: &Path) -> Vec<Value> {
     else {
         return Vec::new();
     };
-    let deadline = Instant::now() + Duration::from_millis(450);
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Vec::new();
+    };
+    let reader_handle = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.take(4 * 1024 * 1024).read_to_string(&mut text);
+        text
+    });
+    let deadline = Instant::now() + Duration::from_millis(900);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -858,12 +869,10 @@ fn run_docker_ps(root: &Path) -> Vec<Value> {
             Err(_) => return Vec::new(),
         }
     }
-    let Some(mut stdout) = child.stdout.take() else {
+    let Ok(text) = reader_handle.join() else {
         return Vec::new();
     };
-    let mut text = String::new();
-    use std::io::Read;
-    if stdout.read_to_string(&mut text).is_err() {
+    if text.is_empty() {
         return Vec::new();
     }
     let root_str = root.display().to_string();

@@ -1,9 +1,11 @@
-//! Blocking HTTP transport to airbug-hub `/api/v1/errors` and `/api/v1/sessions`.
+//! Asynchronous bounded HTTP transport to airbug-hub `/api/v1/errors` and `/api/v1/sessions`.
 use crate::event::{Event, SessionUpdate};
 use std::{
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
+
+const MAX_TRANSPORT_QUEUE: usize = 256;
 
 /// Failure while delivering an event.
 #[derive(Debug, thiserror::Error)]
@@ -21,18 +23,25 @@ pub trait EventTransport: Send + Sync {
     fn send_session(&self, _session: &SessionUpdate) -> Result<(), TransportError> {
         Ok(())
     }
+
+    /// Wait up to `timeout` for queued background events to be delivered.
+    fn flush(&self, _timeout: Duration) -> Result<(), TransportError> {
+        Ok(())
+    }
 }
 
 enum WorkerRequest {
     Send {
         url: String,
         body: serde_json::Value,
-        reply: mpsc::SyncSender<Result<(), TransportError>>,
+    },
+    Flush {
+        reply: mpsc::SyncSender<()>,
     },
 }
 
 struct WorkerHandle {
-    tx: mpsc::Sender<WorkerRequest>,
+    tx: mpsc::SyncSender<WorkerRequest>,
 }
 
 impl std::fmt::Debug for WorkerHandle {
@@ -41,12 +50,12 @@ impl std::fmt::Debug for WorkerHandle {
     }
 }
 
-/// Sends events synchronously over HTTP (suitable for `Drop` flush).
+/// Enqueues events onto a bounded background OS worker thread over HTTP.
 ///
-/// Uses a dedicated OS worker thread for `reqwest::blocking::Client` so that
-/// constructing, sending, and dropping the transport never panics when called
-/// from inside an active Tokio runtime or during panic unwinding on a Tokio
-/// worker thread.
+/// `send` and `send_session` never block the caller thread (safe inside Tokio
+/// `Future::poll`, Tower middleware, tracing layers, and panic hooks). Use
+/// [`EventTransport::flush`] or [`crate::Guard::flush`] to wait for delivery on
+/// shutdown.
 #[derive(Debug, Clone)]
 pub struct HttpTransport {
     pub endpoint: String,
@@ -66,7 +75,7 @@ impl HttpTransport {
         let endpoint = endpoint.into();
         let hub_id = hub_id.filter(|s| !s.trim().is_empty());
         let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), TransportError>>(1);
-        let (req_tx, req_rx) = mpsc::channel::<WorkerRequest>();
+        let (req_tx, req_rx) = mpsc::sync_channel::<WorkerRequest>(MAX_TRANSPORT_QUEUE);
 
         std::thread::Builder::new()
             .name("airbug-err-http".into())
@@ -86,23 +95,32 @@ impl HttpTransport {
                     }
                 };
 
-                while let Ok(WorkerRequest::Send { url, body, reply }) = req_rx.recv() {
-                    let res = match client.post(&url).json(&body).send() {
-                        Ok(response) => {
-                            let status = response.status();
-                            if status.is_success() {
-                                Ok(())
-                            } else {
-                                let body = response.text().unwrap_or_default();
-                                Err(TransportError::Rejected {
-                                    status: status.as_u16(),
-                                    body,
-                                })
+                while let Ok(msg) = req_rx.recv() {
+                    match msg {
+                        WorkerRequest::Send { url, body } => {
+                            let res = match client.post(&url).json(&body).send() {
+                                Ok(response) => {
+                                    let status = response.status();
+                                    if status.is_success() {
+                                        Ok(())
+                                    } else {
+                                        let body = response.text().unwrap_or_default();
+                                        Err(TransportError::Rejected {
+                                            status: status.as_u16(),
+                                            body,
+                                        })
+                                    }
+                                }
+                                Err(e) => Err(TransportError::Http(e.to_string())),
+                            };
+                            if let Err(err) = res {
+                                crate::record_transport_failure(&err);
                             }
                         }
-                        Err(e) => Err(TransportError::Http(e.to_string())),
-                    };
-                    let _ = reply.send(res);
+                        WorkerRequest::Flush { reply } => {
+                            let _ = reply.send(());
+                        }
+                    }
                 }
             })
             .map_err(|e| TransportError::Http(e.to_string()))?;
@@ -152,7 +170,39 @@ impl HttpTransport {
         }
     }
 
-    fn post_json(&self, url: String, body: serde_json::Value) -> Result<(), TransportError> {
+    fn enqueue_json(&self, url: String, body: serde_json::Value) -> Result<(), TransportError> {
+        let tx = {
+            let guard = self
+                .worker
+                .lock()
+                .map_err(|_| TransportError::Http("transport worker lock poisoned".into()))?;
+            guard.tx.clone()
+        };
+        tx.try_send(WorkerRequest::Send { url, body })
+            .map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => {
+                    TransportError::Http("transport queue full; event dropped".into())
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    TransportError::Http("transport worker disconnected".into())
+                }
+            })
+    }
+}
+
+impl EventTransport for HttpTransport {
+    fn send(&self, event: &Event) -> Result<(), TransportError> {
+        let body = serde_json::to_value(event).map_err(|e| TransportError::Http(e.to_string()))?;
+        self.enqueue_json(self.resolved_url(), body)
+    }
+
+    fn send_session(&self, session: &SessionUpdate) -> Result<(), TransportError> {
+        let body =
+            serde_json::to_value(session).map_err(|e| TransportError::Http(e.to_string()))?;
+        self.enqueue_json(self.resolved_sessions_url(), body)
+    }
+
+    fn flush(&self, timeout: Duration) -> Result<(), TransportError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let tx = {
             let guard = self
@@ -161,28 +211,16 @@ impl HttpTransport {
                 .map_err(|_| TransportError::Http("transport worker lock poisoned".into()))?;
             guard.tx.clone()
         };
-        tx.send(WorkerRequest::Send {
-            url,
-            body,
-            reply: reply_tx,
+        tx.send(WorkerRequest::Flush { reply: reply_tx })
+            .map_err(|_| TransportError::Http("transport worker disconnected".into()))?;
+        reply_rx.recv_timeout(timeout).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => {
+                TransportError::Http(format!("transport flush timed out after {timeout:?}"))
+            }
+            mpsc::RecvTimeoutError::Disconnected => {
+                TransportError::Http("transport worker disconnected during flush".into())
+            }
         })
-        .map_err(|e| TransportError::Http(e.to_string()))?;
-        reply_rx
-            .recv()
-            .map_err(|e| TransportError::Http(e.to_string()))?
-    }
-}
-
-impl EventTransport for HttpTransport {
-    fn send(&self, event: &Event) -> Result<(), TransportError> {
-        let body = serde_json::to_value(event).map_err(|e| TransportError::Http(e.to_string()))?;
-        self.post_json(self.resolved_url(), body)
-    }
-
-    fn send_session(&self, session: &SessionUpdate) -> Result<(), TransportError> {
-        let body =
-            serde_json::to_value(session).map_err(|e| TransportError::Http(e.to_string()))?;
-        self.post_json(self.resolved_sessions_url(), body)
     }
 }
 

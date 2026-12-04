@@ -43,6 +43,9 @@ fn scrubber_default_pii_redacts_common_patterns_and_urls() {
         "ipv6 2001:db8::1 ",
         "ssn 123-45-6789 ",
         "https://admin:pass123@api.example.com/pay?secret=xyz&ok=1 ",
+        "postgres://dbuser:dbpass999@db.internal:5432/app?sslmode=require ",
+        "/oauth/callback?code=oauth_code_777&state=st_1 ",
+        "{\"password\": \"jsonsecret\", \"api-key\": \"hyphensecret\"} ",
         "password=supersecret",
     );
     let scrubbed = scrubber.scrub_str(text);
@@ -54,6 +57,10 @@ fn scrubber_default_pii_redacts_common_patterns_and_urls() {
     assert!(!scrubbed.contains("2001:db8::1"), "{scrubbed}");
     assert!(!scrubbed.contains("123-45-6789"), "{scrubbed}");
     assert!(!scrubbed.contains("pass123"), "{scrubbed}");
+    assert!(!scrubbed.contains("dbpass999"), "{scrubbed}");
+    assert!(!scrubbed.contains("oauth_code_777"), "{scrubbed}");
+    assert!(!scrubbed.contains("jsonsecret"), "{scrubbed}");
+    assert!(!scrubbed.contains("hyphensecret"), "{scrubbed}");
     assert!(!scrubbed.contains("secret=xyz"), "{scrubbed}");
     assert!(!scrubbed.contains("supersecret"), "{scrubbed}");
     assert!(scrubbed.contains("Bearer [REDACTED]"), "{scrubbed}");

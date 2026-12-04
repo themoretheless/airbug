@@ -81,8 +81,9 @@ fn locate(root: &Path, registry: &RunStore, id: &str) -> Option<(Option<Manifest
                 .unwrap_or_default();
             (name, p.finished_at_ms)
         });
+        let dir = crate::store::resolve_artifacts_dir(root, m.artifacts.as_deref()?)?;
         let bench = Bench {
-            dir: PathBuf::from(m.artifacts.clone()?),
+            dir,
             files: format!("/runs/{id}/files/"),
             title: m.title.clone(),
             command: Some(m.command.clone()),

@@ -4,7 +4,10 @@ use std::{
     io::{Read, Write},
     net::TcpStream,
     path::Path,
+    time::{Duration, Instant},
 };
+
+const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
 
 pub struct Request {
     pub method: String,
@@ -49,14 +52,18 @@ impl Request {
         }
     }
 
-    /// Guard for browser-initiated mutating `POST` requests (while still allowing CLI/SDK
-    /// clients that send neither `Origin` nor `Sec-Fetch-Site`).
+    /// Guard for browser-initiated mutating `POST` or cross-site live stream (`WS`/`SSE`)
+    /// requests (while still allowing CLI/SDK clients that send neither `Origin` nor
+    /// `Sec-Fetch-Site`). When `Origin` is present, it must match a loopback authority (and match
+    /// `Host` when `Host` is present).
     pub fn allows_browser_post(&self) -> bool {
-        let origin_ok = match self.header("origin") {
-            None => true,
-            Some(origin) => origin
-                .split_once("://")
-                .is_some_and(|(_, rest)| is_loopback_authority(rest.trim_end_matches('/'))),
+        let origin_ok = match (self.header("origin"), self.header("host")) {
+            (None, _) => true,
+            (Some(origin), host_opt) => origin.split_once("://").is_some_and(|(_, rest)| {
+                let origin_host = rest.trim_end_matches('/');
+                is_loopback_authority(origin_host)
+                    && host_opt.is_none_or(|h| origin_host.eq_ignore_ascii_case(h.trim()))
+            }),
         };
         let sec_fetch_ok = match self.header("sec-fetch-site") {
             None => true,
@@ -93,9 +100,18 @@ impl Request {
 }
 
 pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
+    let deadline = Instant::now() + REQUEST_READ_DEADLINE;
     let mut buf = Vec::with_capacity(8192);
     let mut chunk = [0u8; 4096];
     let header_end = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request header read deadline exceeded",
+            ));
+        }
+        let _ = stream.set_read_timeout(Some(deadline.saturating_duration_since(now)));
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             if buf.is_empty() {
@@ -130,15 +146,6 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
     };
     let path = percent_decode_path(raw_path).unwrap_or_else(|| raw_path.to_string());
 
-    let content_length = header
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            (k.trim().eq_ignore_ascii_case("content-length"))
-                .then(|| v.trim().parse::<usize>().ok())?
-        })
-        .unwrap_or(0);
-
     let headers: Vec<(String, String)> = header
         .lines()
         .skip(1)
@@ -149,29 +156,62 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
         .collect();
 
     let length_required = headers.iter().any(|(k, _)| k == "transfer-encoding");
-
     let max_body = if is_otlp_wire_path(&path) {
         MAX_OTLP_DECOMPRESSED_BYTES
     } else {
         MAX_BODY_BYTES
     };
-    if content_length > max_body {
-        return Ok(Request {
-            method,
-            path,
-            query,
-            headers,
-            body: Vec::new(),
-            body_too_large: true,
-            length_required: false,
-        });
+
+    let mut content_length: Option<usize> = None;
+    for (k, v) in &headers {
+        if k == "content-length" {
+            let parsed = v.parse::<u128>().map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "malformed Content-Length header",
+                )
+            })?;
+            if parsed > max_body as u128 {
+                return Ok(Request {
+                    method,
+                    path,
+                    query,
+                    headers,
+                    body: Vec::new(),
+                    body_too_large: true,
+                    length_required: false,
+                });
+            }
+            let len = parsed as usize;
+            if let Some(prev) = content_length
+                && prev != len
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "conflicting Content-Length headers",
+                ));
+            }
+            content_length = Some(len);
+        }
     }
+    let content_length = content_length.unwrap_or(0);
 
     let mut body = buf[header_end.min(buf.len())..].to_vec();
     while body.len() < content_length {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request body read deadline exceeded",
+            ));
+        }
+        let _ = stream.set_read_timeout(Some(deadline.saturating_duration_since(now)));
         let n = stream.read(&mut chunk)?;
         if n == 0 {
-            break;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "truncated HTTP request body",
+            ));
         }
         body.extend_from_slice(&chunk[..n]);
     }

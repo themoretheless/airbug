@@ -8,7 +8,7 @@ use std::{
         Mutex,
         atomic::{
             AtomicBool, AtomicU64,
-            Ordering::{Acquire, Relaxed, Release},
+            Ordering::{AcqRel, Acquire, Relaxed, Release},
         },
     },
 };
@@ -43,9 +43,11 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 thread_local! { static ENTERED: Cell<bool> = const { Cell::new(false) }; }
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static GATE: AtomicBool = AtomicBool::new(false);
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 struct Hook {
     entered: bool,
     locked: bool,
+    counted: bool,
 }
 impl Hook {
     fn enter_trace() -> Self {
@@ -54,14 +56,37 @@ impl Hook {
             return Self {
                 entered: false,
                 locked: false,
+                counted: false,
+            };
+        }
+        IN_FLIGHT.fetch_add(1, AcqRel);
+        if !ACTIVE.load(Acquire) {
+            IN_FLIGHT.fetch_sub(1, Release);
+            return Self {
+                entered: false,
+                locked: false,
+                counted: false,
             };
         }
         let entered = ENTERED.try_with(|e| !e.replace(true)).unwrap_or(false);
-        let locked = entered && GATE.compare_exchange(false, true, Acquire, Relaxed).is_ok();
-        if entered && !locked {
+        if !entered {
+            DROPPED.fetch_add(1, Relaxed);
+            IN_FLIGHT.fetch_sub(1, Release);
+            return Self {
+                entered: false,
+                locked: false,
+                counted: false,
+            };
+        }
+        let locked = GATE.compare_exchange(false, true, Acquire, Relaxed).is_ok();
+        if !locked {
             DROPPED.fetch_add(1, Relaxed);
         }
-        Self { entered, locked }
+        Self {
+            entered,
+            locked,
+            counted: true,
+        }
     }
     fn enter_free() -> Self {
         INSTALLED.store(true, Relaxed);
@@ -69,12 +94,32 @@ impl Hook {
             return Self {
                 entered: false,
                 locked: false,
+                counted: false,
+            };
+        }
+        IN_FLIGHT.fetch_add(1, AcqRel);
+        if !ACTIVE.load(Acquire) {
+            IN_FLIGHT.fetch_sub(1, Release);
+            return Self {
+                entered: false,
+                locked: false,
+                counted: false,
             };
         }
         let entered = ENTERED.try_with(|e| !e.replace(true)).unwrap_or(false);
+        if !entered {
+            DROPPED.fetch_add(1, Relaxed);
+            IN_FLIGHT.fetch_sub(1, Release);
+            return Self {
+                entered: false,
+                locked: false,
+                counted: false,
+            };
+        }
         Self {
             entered,
             locked: false,
+            counted: true,
         }
     }
 }
@@ -85,6 +130,9 @@ impl Drop for Hook {
         }
         if self.entered {
             let _ = ENTERED.try_with(|e| e.set(false));
+        }
+        if self.counted {
+            IN_FLIGHT.fetch_sub(1, Release);
         }
     }
 }
@@ -256,11 +304,14 @@ impl Session {
     }
     pub fn finish(self) -> Profile {
         ACTIVE.store(false, Release);
-        while GATE.load(Acquire) {
+        while IN_FLIGHT.load(Acquire) != 0 || GATE.load(Acquire) {
             std::hint::spin_loop();
         }
+        // Allocate outside `BUFFER.lock()` so `GlobalAlloc::alloc` never runs while holding the
+        // profiler buffer mutex.
+        let mut events = Vec::with_capacity(CAPACITY);
         let b = BUFFER.lock().unwrap_or_else(|e| e.into_inner());
-        let events = b.events[..b.len].to_vec();
+        events.extend_from_slice(&b.events[..b.len]);
         drop(b);
         analyze(&events, DROPPED.load(Relaxed))
     }

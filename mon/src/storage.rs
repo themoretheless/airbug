@@ -215,9 +215,7 @@ impl Storage {
             "ts,datetime,cpu_total,mem_used,mem_total,swap_used,gpu_util,gpu_mem,net_rx,net_tx,disk_r,disk_w\n",
         );
         for p in points {
-            let dt = chrono::DateTime::from_timestamp(p.ts, 0)
-                .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
-                .unwrap_or_default();
+            let dt = crate::storage::fmt_utc_datetime(p.ts);
             out.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 p.ts,
@@ -247,13 +245,51 @@ pub fn run_db_writer(
         let _ = storage.insert_batch(&batch);
         if last_agg.elapsed() >= std::time::Duration::from_secs(60) {
             let _ = storage.aggregate_minutes();
-            let _ = storage.enforce_retention(chrono::Utc::now().timestamp());
+            let _ = storage.enforce_retention(crate::storage::unix_now_secs());
             last_agg = std::time::Instant::now();
         }
     }
     let _ = storage.aggregate_minutes();
-    let _ = storage.enforce_retention(chrono::Utc::now().timestamp());
+    let _ = storage.enforce_retention(crate::storage::unix_now_secs());
     storage.count_samples()
+}
+
+pub fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Howard Hinnant civil-from-days UTC formatter (`YYYY-MM-DD HH:MM:SS`).
+pub fn fmt_utc_datetime(ts: i64) -> String {
+    let (y, m, d, hh, mm, ss) = split_utc(ts);
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+}
+
+/// Short UTC axis formatter (`MM-DD HH:MM`).
+pub fn fmt_utc_short(ts: i64) -> String {
+    let (_y, m, d, hh, mm, _ss) = split_utc(ts);
+    format!("{m:02}-{d:02} {hh:02}:{mm:02}")
+}
+
+fn split_utc(ts: i64) -> (i32, u32, u32, u32, u32, u32) {
+    let days = ts.div_euclid(86_400);
+    let secs_of_day = ts.rem_euclid(86_400) as u32;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (y + i64::from(m <= 2)) as i32;
+    let hh = secs_of_day / 3600;
+    let mm = (secs_of_day % 3600) / 60;
+    let ss = secs_of_day % 60;
+    (year, m, d, hh, mm, ss)
 }
 
 #[cfg(test)]
@@ -301,7 +337,7 @@ mod tests {
     #[test]
     fn retention_prunes_old_rows() {
         let mut st = Storage::open_in_memory().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = unix_now_secs();
         let samples = vec![
             make_sample(now - 25 * 3600, 50.0, 500),
             make_sample(now - 60, 60.0, 600),

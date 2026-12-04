@@ -770,52 +770,69 @@ fn reconstruct_trace(raw_spans: Vec<SpanView>) -> TraceDetail {
 }
 
 fn compute_subtree_end(
-    u: usize,
+    start_node: usize,
     spans: &[SpanView],
     children: &[Vec<usize>],
     memo: &mut [u64],
     visiting: &mut [bool],
 ) -> u64 {
-    if memo[u] > 0 {
-        return memo[u];
+    if memo[start_node] > 0 {
+        return memo[start_node];
     }
-    if visiting[u] {
-        return spans[u].end_ns.max(spans[u].start_ns);
+    let mut stack: Vec<(usize, usize)> = vec![(start_node, 0)];
+    visiting[start_node] = true;
+
+    while let Some((u, child_idx)) = stack.last_mut() {
+        let u = *u;
+        if *child_idx < children[u].len() {
+            let c = children[u][*child_idx];
+            *child_idx += 1;
+            if memo[c] == 0 && !visiting[c] {
+                visiting[c] = true;
+                stack.push((c, 0));
+            }
+        } else {
+            let mut mx = spans[u].end_ns.max(spans[u].start_ns);
+            for &c in &children[u] {
+                let child_end = if memo[c] > 0 {
+                    memo[c]
+                } else {
+                    spans[c].end_ns.max(spans[c].start_ns)
+                };
+                mx = mx.max(child_end);
+            }
+            visiting[u] = false;
+            memo[u] = mx;
+            stack.pop();
+        }
     }
-    visiting[u] = true;
-    let mut mx = spans[u].end_ns.max(spans[u].start_ns);
-    for &c in &children[u] {
-        mx = mx.max(compute_subtree_end(c, spans, children, memo, visiting));
-    }
-    visiting[u] = false;
-    memo[u] = mx;
-    mx
+    memo[start_node]
 }
 
 fn walk_critical_siblings(
-    siblings: &[usize],
-    window_start: u64,
-    window_end: u64,
+    root_siblings: &[usize],
+    root_start: u64,
+    root_end: u64,
     spans: &mut [SpanView],
     children: &[Vec<usize>],
     subtree_end: &[u64],
     visited: &mut [bool],
 ) {
-    if siblings.is_empty() {
-        return;
-    }
-    if window_end <= window_start {
-        if let Some(&first) = siblings.first()
-            && !visited[first]
-        {
-            visited[first] = true;
-            spans[first].on_critical_path = true;
+    let mut work: Vec<(&[usize], u64, u64)> = vec![(root_siblings, root_start, root_end)];
+    while let Some((siblings, window_start, cursor)) = work.pop() {
+        if siblings.is_empty() {
+            continue;
         }
-        return;
-    }
+        if cursor <= window_start {
+            if let Some(&first) = siblings.first()
+                && !visited[first]
+            {
+                visited[first] = true;
+                spans[first].on_critical_path = true;
+            }
+            continue;
+        }
 
-    let mut cursor = window_end;
-    while cursor > window_start {
         // Pick the unvisited sibling whose effective end clamped to `cursor` is latest
         // and actually extends backward before `cursor`.
         let best = siblings
@@ -830,53 +847,52 @@ fn walk_critical_siblings(
             .max_by(|a, b| a.2.cmp(&b.2).then_with(|| (b.2 - b.1).cmp(&(a.2 - a.1))));
 
         let Some((chosen, s, e)) = best else {
-            break;
+            continue;
         };
         visited[chosen] = true;
         spans[chosen].on_critical_path = true;
+        if s < cursor && s > window_start {
+            work.push((siblings, window_start, s));
+        }
         if !children[chosen].is_empty() {
-            walk_critical_siblings(
-                &children[chosen],
-                s,
-                e,
-                spans,
-                children,
-                subtree_end,
-                visited,
-            );
+            work.push((&children[chosen], s, e));
         }
-        if s >= cursor {
-            break;
-        }
-        cursor = s;
     }
 }
 
 fn dfs_order(
-    u: usize,
-    depth: usize,
+    start_node: usize,
+    start_depth: usize,
     spans: &[SpanView],
     children: &[Vec<usize>],
     visited: &mut [bool],
     out: &mut Vec<SpanView>,
 ) {
-    if visited[u] {
+    if visited[start_node] {
         return;
     }
-    visited[u] = true;
-    let mut view = spans[u].clone();
-    view.depth = depth;
-    out.push(view);
+    let mut stack = vec![(start_node, start_depth)];
+    while let Some((u, depth)) = stack.pop() {
+        if visited[u] {
+            continue;
+        }
+        visited[u] = true;
+        let mut view = spans[u].clone();
+        view.depth = depth;
+        out.push(view);
 
-    let mut sorted_children = children[u].clone();
-    sorted_children.sort_by(|&a, &b| {
-        spans[a]
-            .start_ns
-            .cmp(&spans[b].start_ns)
-            .then_with(|| spans[b].end_ns.cmp(&spans[a].end_ns))
-    });
-    for c in sorted_children {
-        dfs_order(c, depth + 1, spans, children, visited, out);
+        let mut sorted_children = children[u].clone();
+        sorted_children.sort_by(|&a, &b| {
+            spans[a]
+                .start_ns
+                .cmp(&spans[b].start_ns)
+                .then_with(|| spans[b].end_ns.cmp(&spans[a].end_ns))
+        });
+        for c in sorted_children.into_iter().rev() {
+            if !visited[c] {
+                stack.push((c, depth + 1));
+            }
+        }
     }
 }
 

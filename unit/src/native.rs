@@ -16,6 +16,9 @@ static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 /// Owner thread and nesting depth of the reentrant [`EnvScope`] lock.
 static ENV_LOCK: Mutex<Option<(ThreadId, usize)>> = Mutex::new(None);
 static ENV_FREE: Condvar = Condvar::new();
+/// Owner thread and nesting depth of the reentrant [`DirScope`] lock.
+static DIR_LOCK: Mutex<Option<(ThreadId, usize)>> = Mutex::new(None);
+static DIR_FREE: Condvar = Condvar::new();
 
 /// Reentrant hold on [`ENV_LOCK`]: one test may nest several [`EnvScope`]s.
 #[derive(Debug)]
@@ -139,18 +142,64 @@ impl Drop for EnvScope {
     }
 }
 
+/// Reentrant hold on [`DIR_LOCK`]: serializes process-wide working directory mutations.
+#[derive(Debug)]
+struct DirLock;
+
+impl DirLock {
+    fn acquire() -> Self {
+        let me = thread::current().id();
+        let mut owner = DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match &mut *owner {
+                None => {
+                    *owner = Some((me, 1));
+                    return Self;
+                }
+                Some((id, depth)) if *id == me => {
+                    *depth += 1;
+                    return Self;
+                }
+                Some(_) => owner = DIR_FREE.wait(owner).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
+}
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        let mut owner = DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, depth)) = &mut *owner {
+            *depth -= 1;
+            if *depth == 0 {
+                *owner = None;
+                DIR_FREE.notify_one();
+            }
+        }
+    }
+}
+
 /// Changes the process working directory and restores it on [`Drop`].
+///
+/// Holds a process-wide reentrant lock while alive so concurrent tests using
+/// [`DirScope`] do not race on `current_dir` / `set_current_dir` and restore a
+/// sibling test's deleted temporary directory.
 #[derive(Debug)]
 pub struct DirScope {
     previous: PathBuf,
+    _lock: DirLock,
 }
 
 impl DirScope {
     /// `chdir` into `path` until the guard is dropped.
     pub fn set(path: impl AsRef<Path>) -> io::Result<Self> {
+        let lock = DirLock::acquire();
         let previous = env::current_dir()?;
         env::set_current_dir(path.as_ref())?;
-        Ok(Self { previous })
+        Ok(Self {
+            previous,
+            _lock: lock,
+        })
     }
 }
 

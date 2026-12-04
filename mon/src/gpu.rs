@@ -3,8 +3,14 @@
 // One provider is used per platform; the others are still compiled so their parsers are tested
 // everywhere.
 #![allow(dead_code)]
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const GPU_CMD_TIMEOUT: Duration = Duration::from_millis(1500);
+const GPU_CMD_MAX_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuSample {
@@ -32,14 +38,46 @@ impl GpuProvider for NullProvider {
     }
 }
 
-fn runs(program: &str, arg: &str) -> bool {
-    Command::new(program)
-        .arg(arg)
-        .stdout(Stdio::null())
+fn run_command_bounded(program: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(GPU_CMD_MAX_BYTES).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let out = reader.join().ok()?;
+                return status.success().then_some(out);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn runs(program: &str, arg: &str) -> bool {
+    run_command_bounded(program, &[arg], GPU_CMD_TIMEOUT).is_some()
 }
 
 fn leading_number(text: &str) -> Option<f64> {
@@ -70,16 +108,16 @@ impl GpuProvider for PowermetricsProvider {
         if !self.available {
             return None;
         }
-        let output = Command::new("powermetrics")
-            .args(["--samplers", "gpu_power", "-i", "200", "-n", "1"])
-            .output()
-            .ok()?;
-        if !output.status.success() {
+        let Some(stdout) = run_command_bounded(
+            "powermetrics",
+            &["--samplers", "gpu_power", "-i", "200", "-n", "1"],
+            GPU_CMD_TIMEOUT,
+        ) else {
             self.available = false;
             return None;
-        }
+        };
         parse_powermetrics(
-            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&stdout),
             cfg!(target_arch = "aarch64"),
         )
     }
@@ -148,15 +186,16 @@ fn drm_cards(root: &Path) -> Vec<PathBuf> {
 impl GpuProvider for LinuxProvider {
     fn sample(&mut self) -> Option<GpuSample> {
         if self.nvidia {
-            let output = Command::new("nvidia-smi")
-                .args([
+            let stdout = run_command_bounded(
+                "nvidia-smi",
+                &[
                     "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
                     "--format=csv,noheader,nounits",
-                ])
-                .output()
-                .ok();
-            match output.filter(|o| o.status.success()) {
-                Some(o) => return parse_nvidia_smi(&String::from_utf8_lossy(&o.stdout)),
+                ],
+                GPU_CMD_TIMEOUT,
+            );
+            match stdout {
+                Some(out) => return parse_nvidia_smi(&String::from_utf8_lossy(&out)),
                 None => self.nvidia = false,
             }
         }

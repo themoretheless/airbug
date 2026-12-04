@@ -1356,7 +1356,8 @@ fn registration_impl(f: &ItemFn, mut options: Options) -> syn::Result<syn::Block
             && let Some(syn::FnArg::Typed(argument)) = f.sig.inputs.last()
             && !matches!(&*argument.ty, Type::ImplTrait(_))
         {
-            let ty = &argument.ty;
+            let mut ty = (*argument.ty).clone();
+            elide_free_lifetimes(&mut ty);
             quote!(
                 fn __airbug_copy<T: Copy>(value: &T) -> T { *value }
                 let __airbug_arg: #ty = __airbug_copy(::std::borrow::Borrow::<#ty>::borrow(&__airbug_arg));
@@ -1983,6 +1984,51 @@ mod summary_scale_tests {
             assert!(syn::parse_str::<Options>(source).is_err(), "{source}");
         }
     }
+}
+
+fn elide_free_lifetimes(ty: &mut Type) {
+    use syn::visit_mut::{self, VisitMut};
+
+    struct Elider {
+        bound: Vec<syn::Ident>,
+    }
+
+    impl VisitMut for Elider {
+        fn visit_type_bare_fn_mut(&mut self, node: &mut syn::TypeBareFn) {
+            let mark = self.bound.len();
+            if let Some(lifetimes) = &node.lifetimes {
+                for p in &lifetimes.lifetimes {
+                    if let syn::GenericParam::Lifetime(lt) = p {
+                        self.bound.push(lt.lifetime.ident.clone());
+                    }
+                }
+            }
+            visit_mut::visit_type_bare_fn_mut(self, node);
+            self.bound.truncate(mark);
+        }
+
+        fn visit_trait_bound_mut(&mut self, node: &mut syn::TraitBound) {
+            let mark = self.bound.len();
+            if let Some(lifetimes) = &node.lifetimes {
+                for p in &lifetimes.lifetimes {
+                    if let syn::GenericParam::Lifetime(lt) = p {
+                        self.bound.push(lt.lifetime.ident.clone());
+                    }
+                }
+            }
+            visit_mut::visit_trait_bound_mut(self, node);
+            self.bound.truncate(mark);
+        }
+
+        fn visit_lifetime_mut(&mut self, lt: &mut syn::Lifetime) {
+            if lt.ident != "static" && lt.ident != "_" && !self.bound.iter().any(|b| b == &lt.ident)
+            {
+                *lt = syn::Lifetime::new("'_", lt.span());
+            }
+        }
+    }
+
+    Elider { bound: Vec::new() }.visit_type_mut(ty);
 }
 
 #[cfg(test)]

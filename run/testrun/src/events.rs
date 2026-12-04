@@ -251,10 +251,16 @@ fn fold_text(collector: &mut Collector, text: &str) {
                     raw.value
                 };
                 if !id.is_empty() {
+                    let safe_url = raw.url.filter(|u| {
+                        let t = u.trim();
+                        t.len() > 7
+                            && (t[..7].eq_ignore_ascii_case("http://")
+                                || (t.len() > 8 && t[..8].eq_ignore_ascii_case("https://")))
+                    });
                     loose(&mut owners, owner).meta.links.push(TestLink {
                         kind,
                         id,
-                        url: raw.url.filter(|u| !u.is_empty()),
+                        url: safe_url,
                     });
                 }
             }

@@ -153,7 +153,7 @@ impl Sampler {
         });
 
         Sample {
-            ts: chrono::Utc::now().timestamp(),
+            ts: crate::storage::unix_now_secs(),
             cpu_total,
             cpu_per_core,
             mem_used,

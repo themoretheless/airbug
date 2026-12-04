@@ -804,19 +804,35 @@ fn schedule(plan: &Plan) -> Vec<Entry> {
 }
 
 pub(crate) fn acquire_lease() -> Result<Lease> {
-    // Per-user lock coordinates local bench processes across output directories.
-    let uid = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "default".into())
-        .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-    let lock = std::env::temp_dir().join(format!("bench-{uid}.lock"));
-    let mut lock_file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
+    // Store the per-user lock inside a private 0700 user directory rather than a predictable
+    // top-level `/tmp/bench-<user>.lock` path, preventing symlink clobber and local DoS.
+    let lock_dir = lease_lock_dir()?;
+    let lock = lock_dir.join("bench.lock");
+    let mut opts = OpenOptions::new();
+    opts.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut lock_file = opts
         .open(&lock)
         .map_err(|e| error(format!("cannot open {}: {e}", lock.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = lock_file
+            .metadata()
+            .map_err(|e| error(format!("cannot stat {}: {e}", lock.display())))?;
+        // SAFETY: `geteuid()` is a thread-safe, side-effect-free POSIX syscall.
+        let euid = unsafe { libc::geteuid() };
+        if !meta.is_file() || meta.uid() != euid {
+            return Err(error(format!(
+                "refusing untrusted lease lock file {}",
+                lock.display()
+            )));
+        }
+    }
     lock_file.try_lock().map_err(|e| {
         error(format!(
             "cannot acquire {}: {e}; another runner may be active",
@@ -827,4 +843,43 @@ pub(crate) fn acquire_lease() -> Result<Lease> {
     use std::io::Write;
     writeln!(lock_file, "pid={}", std::process::id())?;
     Ok(Lease(lock_file))
+}
+
+fn lease_lock_dir() -> Result<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // SAFETY: `geteuid()` is thread-safe and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("airbug-bench-{euid}"));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(&dir)
+            .map_err(|e| error(format!("cannot create {}: {e}", dir.display())))?;
+        let meta = std::fs::symlink_metadata(&dir)
+            .map_err(|e| error(format!("cannot stat {}: {e}", dir.display())))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid {
+            return Err(error(format!(
+                "refusing untrusted lease directory {}",
+                dir.display()
+            )));
+        }
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        Ok(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join("airbug-bench-lease");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| error(format!("cannot create {}: {e}", dir.display())))?;
+        Ok(dir)
+    }
 }

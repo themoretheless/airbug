@@ -79,7 +79,7 @@ impl Default for HistoryView {
 
 impl HistoryView {
     fn reload(&mut self) {
-        let from = chrono::Utc::now().timestamp() - self.range.secs();
+        let from = crate::storage::unix_now_secs() - self.range.secs();
         match history_storage() {
             Some(st) => match st.history(from, self.range.aggregated()) {
                 Ok(pts) => {
@@ -123,11 +123,9 @@ impl HistoryView {
                 self.reload();
             }
             if ui.button("Экспорт CSV").clicked() {
-                let from = chrono::Utc::now().timestamp() - self.range.secs();
-                let path = std::env::temp_dir().join(format!(
-                    "airbug_mon_export_{}.csv",
-                    chrono::Utc::now().timestamp()
-                ));
+                let now = crate::storage::unix_now_secs();
+                let from = now - self.range.secs();
+                let path = std::env::temp_dir().join(format!("airbug_mon_export_{now}.csv"));
                 match history_storage()
                     .map(|st| st.export_csv(from, self.range.aggregated(), &path))
                 {
@@ -217,11 +215,7 @@ impl HistoryView {
         Plot::new("history_plot")
             .height(ui.available_height() - 30.0)
             .legend(Legend::default())
-            .x_axis_formatter(|mark, _| {
-                chrono::DateTime::from_timestamp(mark.value as i64, 0)
-                    .map(|d| d.format("%m-%d %H:%M").to_string())
-                    .unwrap_or_default()
-            })
+            .x_axis_formatter(|mark, _| crate::storage::fmt_utc_short(mark.value as i64))
             .y_axis_formatter(move |mark, _| {
                 let v = mark.value;
                 if y_label == "%" {

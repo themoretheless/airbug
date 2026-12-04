@@ -98,10 +98,7 @@ fn run_window(otlp: Option<Arc<otlp::OtlpExport>>) -> ExitCode {
         "airbug-mon",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_style(egui::Style {
-                visuals: egui::Visuals::dark(),
-                ..Default::default()
-            });
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             Ok(Box::new(app::MonApp::new(rx)))
         }),
     );
