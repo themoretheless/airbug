@@ -54,6 +54,9 @@ tracing = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
+opentelemetry-proto = { version = "0.30", default-features = false, features = ["gen-tonic", "trace", "metrics", "logs"] }
+tonic = { version = "0.13", default-features = false, features = ["transport", "router", "codegen", "prost", "gzip"] }
+tokio-stream = { version = "0.1", features = ["net"] }
 airbug-bench = { path = "../bench", features = ["memory"] }
 airbug-err = { path = "../err" }
 tokio = { workspace = true }

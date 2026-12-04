@@ -1430,14 +1430,11 @@ mod tests {
     #[tokio::test]
     async fn install_grpc_inside_tokio_runtime_does_not_panic() {
         let _lock = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let start = std::time::Instant::now();
+        let collector = crate::grpc_tests::Collector::start();
         let guard = install_grpc(
             &TelemetryConfig::new()
                 .service_name("grpc-test")
-                .endpoint(format!("http://127.0.0.1:{port}"))
+                .endpoint(collector.endpoint.clone())
                 .timeout(Duration::from_millis(250))
                 .compression(Compression::Gzip)
                 .header("x-airbug-test", "1"),
@@ -1447,8 +1444,11 @@ mod tests {
             metrics::add_counter("grpc-test", "grpc_test_total", 1, &[]);
             logs::emit_log("grpc-test", logs::Severity::Info, "grpc log line");
         });
-        // Must not deadlock the current_thread Tokio reactor for 3 x 5s shutdown timeouts.
-        let _ = guard.shutdown();
+        // The collector runs independently; successful delivery proves the owned
+        // exporter reactor progresses while this current-thread runtime is blocked.
+        let start = std::time::Instant::now();
+        guard.shutdown().unwrap();
+        collector.assert_received();
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "gRPC shutdown inside current_thread runtime took {:?}",
@@ -1507,3 +1507,6 @@ mod tests {
         drop(guard);
     }
 }
+
+#[cfg(all(test, feature = "otlp-grpc"))]
+mod grpc_tests;

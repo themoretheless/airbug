@@ -2,7 +2,7 @@
 use crate::event::{Event, SessionUpdate};
 use std::{
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_TRANSPORT_QUEUE: usize = 256;
@@ -60,7 +60,7 @@ impl std::fmt::Debug for WorkerHandle {
 pub struct HttpTransport {
     pub endpoint: String,
     pub hub_id: Option<String>,
-    worker: Arc<Mutex<WorkerHandle>>,
+    worker: Arc<WorkerHandle>,
 }
 
 impl HttpTransport {
@@ -132,7 +132,7 @@ impl HttpTransport {
         Ok(Self {
             endpoint,
             hub_id,
-            worker: Arc::new(Mutex::new(WorkerHandle { tx: req_tx })),
+            worker: Arc::new(WorkerHandle { tx: req_tx }),
         })
     }
 
@@ -171,13 +171,7 @@ impl HttpTransport {
     }
 
     fn enqueue_json(&self, url: String, body: serde_json::Value) -> Result<(), TransportError> {
-        let tx = {
-            let guard = self
-                .worker
-                .lock()
-                .map_err(|_| TransportError::Http("transport worker lock poisoned".into()))?;
-            guard.tx.clone()
-        };
+        let tx = &self.worker.tx;
         tx.try_send(WorkerRequest::Send { url, body })
             .map_err(|e| match e {
                 mpsc::TrySendError::Full(_) => {
@@ -203,24 +197,39 @@ impl EventTransport for HttpTransport {
     }
 
     fn flush(&self, timeout: Duration) -> Result<(), TransportError> {
+        let started = Instant::now();
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let tx = {
-            let guard = self
-                .worker
-                .lock()
-                .map_err(|_| TransportError::Http("transport worker lock poisoned".into()))?;
-            guard.tx.clone()
-        };
-        tx.send(WorkerRequest::Flush { reply: reply_tx })
-            .map_err(|_| TransportError::Http("transport worker disconnected".into()))?;
-        reply_rx.recv_timeout(timeout).map_err(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => {
-                TransportError::Http(format!("transport flush timed out after {timeout:?}"))
+        let tx = &self.worker.tx;
+        let mut request = WorkerRequest::Flush { reply: reply_tx };
+        loop {
+            match tx.try_send(request) {
+                Ok(()) => break,
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    return Err(TransportError::Http("transport worker disconnected".into()));
+                }
+                Err(mpsc::TrySendError::Full(pending)) => {
+                    request = pending;
+                    let remaining = timeout.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        return Err(TransportError::Http(format!(
+                            "transport flush timed out after {timeout:?}"
+                        )));
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(1)));
+                }
             }
-            mpsc::RecvTimeoutError::Disconnected => {
-                TransportError::Http("transport worker disconnected during flush".into())
-            }
-        })
+        }
+        // Queue admission and acknowledgement share one budget.
+        reply_rx
+            .recv_timeout(timeout.saturating_sub(started.elapsed()))
+            .map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => {
+                    TransportError::Http(format!("transport flush timed out after {timeout:?}"))
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    TransportError::Http("transport worker disconnected during flush".into())
+                }
+            })
     }
 }
 
@@ -290,6 +299,119 @@ impl EventTransport for MemoryTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_queue_flush_obeys_deadline_without_a_running_receiver() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(WorkerRequest::Send {
+            url: String::new(),
+            body: serde_json::Value::Null,
+        })
+        .unwrap();
+        let transport = HttpTransport {
+            endpoint: String::new(),
+            hub_id: None,
+            worker: Arc::new(WorkerHandle { tx }),
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done_tx
+                .send(transport.flush(Duration::from_millis(30)))
+                .unwrap();
+        });
+        // A blocking enqueue cannot complete until rx is dropped. Always release
+        // it before asserting so a regression cannot hang the test process.
+        let result = done_rx.recv_timeout(Duration::from_secs(1));
+        drop(rx);
+        worker.join().unwrap();
+        assert!(
+            result
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+    }
+
+    #[test]
+    fn flush_waits_for_queued_work_and_reports_disconnect() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(WorkerRequest::Send {
+            url: String::new(),
+            body: serde_json::Value::Null,
+        })
+        .unwrap();
+        let transport = HttpTransport {
+            endpoint: String::new(),
+            hub_id: None,
+            worker: Arc::new(WorkerHandle { tx }),
+        };
+        let worker = std::thread::spawn(move || {
+            assert!(matches!(rx.recv().unwrap(), WorkerRequest::Send { .. }));
+            let WorkerRequest::Flush { reply } = rx.recv().unwrap() else {
+                panic!("expected flush")
+            };
+            reply.send(()).unwrap();
+        });
+        transport.flush(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+        assert!(
+            transport
+                .flush(Duration::ZERO)
+                .unwrap_err()
+                .to_string()
+                .contains("disconnected")
+        );
+    }
+
+    #[test]
+    fn queued_flush_acknowledgement_has_a_deadline() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let transport = HttpTransport {
+            endpoint: String::new(),
+            hub_id: None,
+            worker: Arc::new(WorkerHandle { tx }),
+        };
+        assert!(
+            transport
+                .flush(Duration::ZERO)
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            WorkerRequest::Flush { .. }
+        ));
+    }
+
+    #[test]
+    fn queue_admission_does_not_restart_the_flush_budget() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(WorkerRequest::Send {
+            url: String::new(),
+            body: serde_json::Value::Null,
+        })
+        .unwrap();
+        let transport = HttpTransport {
+            endpoint: String::new(),
+            hub_id: None,
+            worker: Arc::new(WorkerHandle { tx }),
+        };
+        let started = Instant::now();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            let _ = rx.recv();
+            if let Ok(WorkerRequest::Flush { reply }) = rx.recv() {
+                // Reply is within a restarted budget but outside the original one.
+                std::thread::sleep(Duration::from_millis(350));
+                let _ = reply.send(());
+            }
+        });
+        let result = transport.flush(Duration::from_millis(500).saturating_sub(started.elapsed()));
+        drop(transport);
+        worker.join().unwrap();
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+    }
 
     #[test]
     fn resolved_sessions_url_includes_hub_id_when_present() {
