@@ -912,7 +912,7 @@ with tempfile.TemporaryDirectory(prefix="airbug-external-crate-") as directory:
             env["QUICK_MUST_NOT_RUN"] = "1"
         return subprocess.run(["cargo", "bench", "--manifest-path", str(fixture / "Cargo.toml"), "--bench", "imported", "--offline", "--", *flags], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env)
     preserved_source = (fixture / "benches/imported.rs").read_text(encoding="utf-8")
-    for option in ["executor = missing_executor()", "allocator = &MISSING_ALLOCATOR", 'setup_thread = "worker"', "input_bytes = |v| v.len() as u64", "input_items = |v| 1", "input_chars = |v| 1", "input_cycles = |v| 1"]:
+    for option in ["allocator = &MISSING_ALLOCATOR", 'setup_thread = "worker"', "input_bytes = |v| v.len() as u64", "input_items = |v| 1", "input_chars = |v| 1", "input_cycles = |v| 1"]:
         (fixture / "benches/imported.rs").write_text(f'#[ab::suite(groups = [external_fixture::cases], {option})] mod rejected {{}}', encoding="utf-8")
         rejected = quick_run("--list")
         assert rejected.returncode != 0, option
@@ -1520,3 +1520,88 @@ pub mod imported {
             assert rejected.returncode != 0
             assert "cannot share" in rejected.stdout + rejected.stderr
     print("cargo bench: exported local Rc arguments and setup support inherited/CLI/explicit one-worker smoke and fixed sampling")
+
+# An executor supplied by the importing crate is lazy, applies to threaded
+# async cases, and yields to explicit executor choices inside the library.
+with tempfile.TemporaryDirectory(prefix="airbug-imported-executor-") as directory:
+    fixture = pathlib.Path(directory)
+    (fixture / "src").mkdir()
+    (fixture / "benches").mkdir()
+    (fixture / "Cargo.toml").write_text(
+        '[package]\nname = "imported-executor-fixture"\nversion = "0.0.0"\nedition = "2024"\n'
+        '[dependencies]\nairbug-bench = { path = ' + json.dumps(str(ROOT / "bench")) + ' }\n'
+        '[[bench]]\nname = "cases"\nharness = false\n',
+        encoding="utf-8",
+    )
+    (fixture / "src/lib.rs").write_text(r"""
+#[airbug_bench::group]
+pub mod imported {
+    #[bench]
+    async fn inherited() -> u64 {
+        super::ACTIVE.with(|active| assert!(active.get()));
+        42
+    }
+
+    #[bench(executor = airbug_bench::workloads::LocalExecutor)]
+    async fn explicit() {
+        super::ACTIVE.with(|active| assert!(!active.get()));
+    }
+
+    #[bench]
+    fn sync() {
+        super::ACTIVE.with(|active| assert!(!active.get()));
+    }
+}
+
+std::thread_local! {
+    pub static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+""", encoding="utf-8")
+    (fixture / "benches/cases.rs").write_text(r"""
+use imported_executor_fixture::ACTIVE;
+
+struct CheckedExecutor(std::rc::Rc<()>);
+impl CheckedExecutor {
+    fn new() -> Self {
+        assert!(std::env::var_os("EXECUTOR_MUST_NOT_START").is_none());
+        Self(std::rc::Rc::new(()))
+    }
+}
+
+impl airbug_bench::workloads::Executor for CheckedExecutor {
+    fn block_on<F: std::future::Future>(&mut self, future: F) -> F::Output {
+        assert_eq!(std::rc::Rc::strong_count(&self.0), 1);
+        ACTIVE.with(|active| {
+            assert!(!active.replace(true));
+            let output = airbug_bench::workloads::LocalExecutor.block_on(future);
+            active.set(false);
+            output
+        })
+    }
+}
+
+#[airbug_bench::suite(groups = [imported_executor_fixture::imported], executor = super::CheckedExecutor::new())]
+mod cases {}
+""", encoding="utf-8")
+    command = ["cargo", "bench", "--manifest-path", str(fixture / "Cargo.toml"),
+               "--offline", "--bench", "cases", "--"]
+    env = dict(os.environ, AIRBUG_DASHBOARD="0", CARGO_TARGET_DIR=str(ROOT / "target/parity-external"))
+    listed = subprocess.run(
+        [*command, "--list"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+        env=dict(env, EXECUTOR_MUST_NOT_START="1"),
+    )
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    assert all(f"cases/imported/{case}" in listed.stdout for case in ("inherited", "explicit", "sync"))
+    for worker_args in ([], ["--threads", "2"]):
+        completed = subprocess.run(
+            [*command, "--test", "--json", "--no-history", *worker_args],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env,
+        )
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        result = json.loads(next(line.split("=", 1)[1] for line in completed.stdout.splitlines()
+                                 if line.startswith("BENCH_RESULT=")))
+        suffix = "/threads=2" if worker_args else ""
+        assert {case["id"] for case in result["cases"]} == {
+            f"cases/imported/{case}{suffix}" for case in ("inherited", "explicit", "sync")
+        }, result
+    print("cargo bench: imported executor is lazy, honors explicit overrides and works on workers")

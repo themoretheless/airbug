@@ -2,11 +2,20 @@
 // search, filters, details, sorting, in-page navigation and hover, and reports script errors,
 // page overflow and marks clipped outside a scroller. Needs Playwright with Chromium.
 //   node bench/scripts/visual-acceptance.cjs <dir with reports> <dir for screenshots> <file>...
-const { chromium } = require('playwright');
+// Screenshots are not part of the verdict: a page that cannot be captured is reported in that row's
+// `errors` and the run continues. Any error, or a crash before the last page, exits nonzero — and the
+// rows measured so far are still printed, because losing them would hide which report is broken.
+// Missing arguments exit 2 before Playwright is even loaded, so a mistyped call cannot read as a green run.
 const path = require('path');
 const [dir, outDir, ...files] = process.argv.slice(2);
+if (!dir || !outDir || !files.length) {
+  console.error('usage: node bench/scripts/visual-acceptance.cjs <dir with reports> <dir for screenshots> <file>...');
+  process.exit(2);
+}
+const { chromium } = require('playwright');
+const rows = [];
 (async () => {
-  const b = await chromium.launch(); const rows = [];
+  const b = await chromium.launch();
   for (const f of files) for (const [tag, w, h] of [['wide', 1280, 900], ['narrow', 390, 844]]) {
     const p = await b.newPage({ viewport: { width: w, height: h } });
     const errs = []; p.on('pageerror', e => errs.push(String(e).slice(0, 120))); p.on('console', m => { if (m.type() === 'error') errs.push(m.text().slice(0, 120)); });
@@ -37,10 +46,18 @@ const [dir, outDir, ...files] = process.argv.slice(2);
     const mark = p.locator('svg circle:visible, svg rect:visible, svg path:visible').first();
     if (await mark.count()) { await mark.hover({ force: true, timeout: 2000 }).catch(() => {}); acts.push('hover ok'); }
     await p.evaluate(() => scrollTo(0, 0));
-    await p.screenshot({ path: path.join(outDir, f.replace(/[\/.]/g, '_') + '-' + tag + '.png') });
-    await p.screenshot({ path: path.join(outDir, f.replace(/[\/.]/g, '_') + '-' + tag + '-full.png'), fullPage: true });
+    const shot = path.join(outDir, f.replace(/[\/.]/g, '_') + '-' + tag);
+    // A megabyte-sized report with dozens of accordions needs more than the 30s default to be
+    // captured full-page while the machine is busy with other builds.
+    await p.screenshot({ path: shot + '.png', timeout: 120000 }).catch(e => errs.push('viewport shot: ' + String(e.message || e).split('\n')[0]));
+    await p.screenshot({ path: shot + '-full.png', fullPage: true, timeout: 120000 }).catch(e => errs.push('fullpage shot: ' + String(e.message || e).split('\n')[0]));
     rows.push({ file: f, view: tag, ...info, acts: acts.join('; '), errors: errs });
     await p.close();
   }
   console.log(JSON.stringify(rows, null, 1)); await b.close();
-})();
+  process.exitCode = rows.some(r => r.errors.length) ? 1 : 0;
+})().catch(e => {
+  console.error('visual-acceptance: ' + String(e && e.stack || e).split('\n').slice(0, 3).join(' | '));
+  console.log(JSON.stringify(rows, null, 1));
+  process.exitCode = 1;
+});

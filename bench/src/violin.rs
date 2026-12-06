@@ -69,10 +69,12 @@ pub fn figure(series: &[Series<'_>], title: &str, unit: &str, scale: AxisScale) 
     if !lo.is_finite() || !hi.is_finite() || !(hi - lo).is_finite() {
         return Err(crate::error("violin domain exceeds numeric precision"));
     }
+    let lane_labels: Vec<String> = series.iter().map(|s| s.label.to_string()).collect();
+    let gutter = Plot::lane_gutter(&lane_labels, 11., 960., 250., 0.45);
     let mut plot = Plot::new(title).size(960., 150. + series.len() as f64 * 36.)
-        .margins(250., 24., 24., 48.)
-        .x(x).y(Domain::Categories { labels: series.iter().map(|s| s.label.to_string()).collect() })
-        .notes(format!("X: {unit}. Each violin is mirrored and normalized to its own density peak; width does not encode sample count. Gaussian KDE uses original values. Logarithmic axes clip only nonpositive kernel tails, without renormalizing. Constant populations are point masses."));
+        .margins(gutter, 24., 24., 48.)
+        .x(x).y(Domain::Categories { labels: lane_labels })
+        .notes(format!("X: {unit}. Each violin is mirrored and normalized to its own density peak; width does not encode sample count. Lanes share one axis fitted to the widest kernel support, so a lane much tighter than the others draws as a near-vertical line. Gaussian KDE uses original values. Logarithmic axes clip only nonpositive kernel tails, without renormalizing. Constant populations are point masses."));
     for (index, density) in populations.iter().enumerate() {
         let lane = index as f64;
         let color = Palette::LIGHT.series(index);
@@ -142,6 +144,32 @@ mod tests {
                 "peak geometry missing"
             );
         }
+    }
+
+    #[test]
+    fn caption_warns_that_a_shared_axis_flattens_tight_lanes() {
+        let tight = [1., 2., 3., 4.];
+        let wide = [1., 4_000_000.];
+        let html = figure(
+            &[
+                Series {
+                    label: "tight",
+                    values: &tight,
+                },
+                Series {
+                    label: "wide",
+                    values: &wide,
+                },
+            ],
+            "Violin",
+            "ns",
+            AxisScale::Linear,
+        )
+        .unwrap();
+        assert!(
+            html.contains("near-vertical line"),
+            "the shared-axis limit has to be stated where the reader sees it: {html}"
+        );
     }
 
     #[test]

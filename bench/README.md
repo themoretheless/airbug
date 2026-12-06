@@ -1123,10 +1123,16 @@ explicit child, then importing parent, then suite defaults; CLI overrides win.
 This includes sample count, warmup/sample durations, iterations, sampling mode,
 time limits and external-time accounting. `Suite::group_with_sampling` exposes
 this fallback behavior for manual registration. Unrelated cases are unaffected.
-Imported lifecycle defaults (`executor`, `allocator`, `setup_thread`) and dynamic input counters must currently be declared on
-the imported group itself. Putting these defaults on an importing suite/group
-produces a compile error listing the unsupported options, so they cannot silently
-change what is measured. Threads cross imported groups for ordinary and setup-based sync/async cases, subject to the input-transfer rules above. Full inheritance remains under the parity audit.
+An importing suite/group can provide an executor factory for async cases.
+An explicit executor on the imported group or case takes precedence. The
+factory is lazy, and threaded cases construct their executors on the worker
+threads. The factory must be shareable across threads; the executor it
+constructs can be thread-local.
+
+Declare allocator and setup-thread defaults and dynamic input counters inside
+the imported group. The macro rejects these defaults on the importer.
+Threads cross imported groups for ordinary and setup-based sync/async cases,
+subject to the input-transfer rules above.
 
 Imported groups also inherit missing `ignore` and fixed bytes/items/chars/cycles
 counters. Explicit child `ignore = false` and zero counters override parents;

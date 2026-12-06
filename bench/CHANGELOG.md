@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Reports: lane labels no longer start left of the chart canvas, where they were not painted at all. The
+  left gutter of the median-per-process heatmap, the effect bars, the violin summary and the timeline
+  (which the chart gallery renders, no report yet) is now sized from the longest label (up to 45% of the
+  canvas, never below the chart's own minimum), and what still does not fit is shortened **in the middle**
+  with the complete text kept on hover (`Plot::lane_gutter`, `Plot::lane_label`, `Plot::bar`). The violin
+  caption now states that all lanes share one axis fitted to the widest kernel support, so a much tighter
+  lane draws as a near-vertical line.
+- Tooling: `bench/scripts/visual-acceptance.cjs` no longer loses a whole run when one screenshot fails.
+  Capturing gets 120s instead of the 30s default (a 1MB report with 58 charts exceeds it on a busy
+  machine), a failed capture is recorded in that page's `errors` while its measurements stay in the
+  output, and the script exits nonzero when any page reported an error. A call with missing arguments
+  now prints the usage line and exits 2 instead of "verifying" zero pages and exiting 0.
 - Apple Silicon (`macOS` ARM64) hardware performance counters & live CPU frequency probing: `airbug_bench::perf::PerfCounter` supports `Event::Instructions` and `Event::Cycles` via XNU `thread_selfcounts` (`kpc` per-thread PMC accumulators) and `Event::PageFaults` via `getrusage(RUSAGE_SELF)`; `host.rs` measures real-time CPU frequency (`cpu_khz`) on Apple Silicon when `hw.cpufrequency` is absent.
 - End-to-end Apple M4 Max physical Metal GPU & native display verification for `bench/integrations/forma`: updated against `forma` (`crates/forma` + `crates/gpu-runtime`), verified 6 offscreen scenarios with golden checkpoints, GPU timestamp replay (`gpu.duration`), multi-process `--alloc-stacks` flamegraph export, zero-upload `gate` budgets, and real `winit` window lifecycle (`bench-forma-window`).
 - Attribute fixtures & environment seeds: `#[bench(fixture = ...)]` (`DirectFixture`, `ClosureFixture`, `IntoFixture`), `Suite::bench_async_fixture`, explicit async+threads combination guard in macro registration, and `Seeded::from_env_or` (`AIRBUG_BENCH_SEED`).

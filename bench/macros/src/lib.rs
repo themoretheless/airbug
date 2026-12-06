@@ -752,11 +752,13 @@ fn registration_impl(f: &ItemFn, mut options: Options) -> syn::Result<syn::Block
     } else {
         quote!(#target())
     };
+    let executor_default = (is_async && options.executor.is_none())
+        .then(|| quote!(let __airbug_executor = suite.registration_executor();));
     let executor = options
         .executor
         .as_ref()
         .map(|e| quote!(#e))
-        .unwrap_or_else(|| quote!(#runtime::workloads::LocalExecutor));
+        .unwrap_or_else(|| quote!(__airbug_executor.create()));
     let owned_input = options.setup.is_some()
         && matches!(f.sig.inputs.first(),
         Some(syn::FnArg::Typed(arg)) if !matches!(&*arg.ty, Type::Reference(_)));
@@ -1300,6 +1302,7 @@ fn registration_impl(f: &ItemFn, mut options: Options) -> syn::Result<syn::Block
         #validate_drop
         #(#counts)*
         #input_counter_init
+        #executor_default
         #body
         #input_counter_attach
         #(#counters)*
@@ -1652,7 +1655,6 @@ impl Options {
             return Ok(());
         }
         let unsupported: Vec<_> = [
-            ("executor", self.executor.is_some()),
             ("allocator", self.allocator.is_some()),
             ("setup_thread", self.setup_thread.is_some()),
             ("input_bytes", self.input_bytes.is_some()),
@@ -1831,6 +1833,11 @@ fn register_module(module: &mut syn::ItemMod, inherited: &Options) -> syn::Resul
         }
         for path in groups {
             let registration = quote! { suite.group_with_defaults(#path::__AIRBUG_GROUP_NAME, #sampling, #ignored, &[#(#counters),*], #path::__airbug_register_group); };
+            let registration = if let Some(executor) = &inherited.executor {
+                quote! { suite.with_executor_default(move || #executor, |suite| { #registration }); }
+            } else {
+                registration
+            };
             let registration = if let Some(threads) = &inherited.threads {
                 let counts = if matches!(threads, Expr::Lit(expr) if matches!(&expr.lit, syn::Lit::Bool(value) if !value.value))
                 {
@@ -2037,7 +2044,6 @@ mod imported_default_tests {
     #[test]
     fn unsupported_imported_defaults_are_never_silently_discarded() {
         for option in [
-            "executor = executor()",
             "allocator = &ALLOCATOR",
             "setup_thread = \"worker\"",
             "input_bytes = |v| v.len() as u64",

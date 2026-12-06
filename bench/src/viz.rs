@@ -310,6 +310,11 @@ pub const REVEAL_CSS: &str = concat!(
     ".rv .dv{animation:none;stroke-dasharray:none;stroke-dashoffset:0}}",
 );
 
+/// Advance of one monospace scalar as a fraction of the font size. `ui-monospace` at 11px is
+/// about 6.6px wide, the ratio [`charts::heatmap`] already clips column names with, so gutter
+/// sizing and column clipping agree on how much text fits.
+const MONO_EM: f64 = 0.6;
+
 /// Canvas with axes, grid, bands and marks. Primitives accumulate SVG; [`Plot::figure`] renders it.
 pub struct Plot {
     title: String,
@@ -668,22 +673,60 @@ impl Plot {
             zero - (zero - x).max(1.)
         };
         let thickness = (lane * 0.55).clamp(2., 18.);
-        let short: String = label.chars().take(60).collect();
+        let (x, fits) = self.lane_edge(11.);
+        // Same rule as [`Plot::lane_label`]: text starting left of the viewBox is not painted, so an
+        // over-long row loses its middle, never its head or its tail; the full label stays on hover.
+        let (short, _) = elide_middle(label, fits);
         self.marks.push(format!(
             "<g><title>{}</title><path d=\"M{zero:.2} {y:.2}L{end:.2} {y:.2}\" pathLength=\"100\" class=\"dv\" fill=\"none\" stroke=\"{}\" stroke-width=\"{thickness:.2}\"/>{}</g>",
             esc(label),
             esc(color),
-            self.text((self.left - 6.).max(0.), y + 4., &short, "end", 11.)
+            self.text(x, y + 4., &short, "end", 11.)
         ));
     }
 
-    /// Text in the left margin at a lane, e.g. a variant or timeline row name.
+    /// Left gutter for lane labels: never narrower than the chart's own minimum, widened up to
+    /// `max_share` of the canvas so a long case name is not cut by the viewBox instead of losing
+    /// its head. Call before [`Plot::margins`], whose first argument this returns.
+    pub(crate) fn lane_gutter(
+        labels: &[String],
+        size: f64,
+        width: f64,
+        minimum: f64,
+        max_share: f64,
+    ) -> f64 {
+        let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f64;
+        (longest * size * MONO_EM + 12.)
+            .max(minimum)
+            .min(width * max_share)
+    }
+
+    /// Lane name in the left gutter, right-aligned at the plot edge.
+    ///
+    /// Text that starts left of the viewBox is simply not drawn, so a label wider than the gutter
+    /// is shortened in the middle — the case name and the metric/unit suffix both discriminate the
+    /// row, and neither survives a head or tail cut — with the full label kept on hover.
     pub fn lane_label(&mut self, row: f64, text: &str, size: f64) -> &mut Self {
         let Some(y) = self.ypx(row) else { return self };
-        let short: String = text.chars().take(90).collect();
-        let x = (self.left - 6.).max(0.);
-        self.marks.push(self.text(x, y + 4., &short, "end", size));
+        let (x, fits) = self.lane_edge(size);
+        let (short, elided) = elide_middle(text, fits);
+        let label = self.text(x, y + 4., &short, "end", size);
+        self.marks.push(if elided {
+            format!("<g><title>{}</title>{label}</g>", esc(text))
+        } else {
+            label
+        });
         self
+    }
+
+    /// Where a right-aligned lane label ends, and how many glyphs of `size` fit back from there.
+    /// Both [`Plot::bar`] and [`Plot::lane_label`] draw such a label, so they must agree on the
+    /// width budget: the gutter is already capped by [`Plot::lane_gutter`], and the text starts at
+    /// `x - glyphs * size * MONO_EM`, which may not go negative.
+    fn lane_edge(&self, size: f64) -> (f64, usize) {
+        let x = (self.left - 6.).max(0.);
+        let fits = ((x / (size * MONO_EM)).floor() as usize).clamp(1, 90);
+        (x, fits)
     }
 
     /// Text under a lane on the x axis, for categorical series that the axis itself does not label.
@@ -883,6 +926,24 @@ impl Plot {
         let svg = self.svg();
         format!("<span class=\"viz viz-inline\">{svg}</span>")
     }
+}
+
+/// Shorten `text` to `chars` by eliding the middle, reporting whether anything was dropped.
+fn elide_middle(text: &str, chars: usize) -> (String, bool) {
+    let count = text.chars().count();
+    if count <= chars {
+        return (text.to_string(), false);
+    }
+    if chars < 3 {
+        return (text.chars().take(chars).collect(), true);
+    }
+    let keep = chars - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let mut out: String = text.chars().take(head).collect();
+    out.push('…');
+    out.extend(text.chars().skip(count - tail));
+    (out, true)
 }
 
 /// Report and live diagrams composed from [`Plot`] primitives.
@@ -1287,9 +1348,11 @@ pub mod charts {
         let colors = Palette::LIGHT;
         let values = rows.iter().map(|(_, v, _)| *v);
         let height = 46. + rows.len() as f64 * 30.;
+        let row_labels: Vec<String> = rows.iter().map(|(label, _, _)| label.clone()).collect();
+        let gutter = Plot::lane_gutter(&row_labels, 11., 720., 250., 0.45);
         let mut plot = Plot::new(title)
             .size(720., height)
-            .margins(250., 24., 12., 30.)
+            .margins(gutter, 24., 12., 30.)
             .x(Domain::fit(values).include(0.))
             .y(Domain::Categories {
                 labels: (0..rows.len()).map(|i| i.to_string()).collect(),
@@ -1326,15 +1389,17 @@ pub mod charts {
             .flat_map(|l| l.segments.iter().map(|s| s.stop))
             .fold(1., f64::max);
         let height = 34. + lanes.len().max(1) as f64 * 24.;
+        let lane_labels: Vec<String> = lanes.iter().map(|l| l.label.clone()).collect();
+        let gutter = Plot::lane_gutter(&lane_labels, 11., 720., 150., 0.45);
         let mut plot = Plot::new(title)
             .size(720., height)
-            .margins(150., 16., 12., 26.)
+            .margins(gutter, 16., 12., 26.)
             .x(Domain::Linear {
                 min: 0.,
                 max: end.max(1.),
             })
             .y(Domain::Categories {
-                labels: lanes.iter().map(|l| l.label.clone()).collect(),
+                labels: lane_labels,
             })
             .ticks(5, 0)
             .suffixes("s", "")
@@ -1389,7 +1454,8 @@ pub mod charts {
     /// Matrix of values as colored cells: case × metric, process × case, variant × case.
     ///
     /// Every drawn cell carries a tooltip with its full label and value, so the figure stays
-    /// readable when column names are truncated to fit. Each cell costs about 100 bytes of
+    /// readable when column names are truncated to fit; row labels widen the gutter up to a cap and
+    /// keep their full text on hover. Each cell costs about 100 bytes of
     /// markup, hence `max_cells`: whole rows are drawn until the budget is used and the rest
     /// are counted in the caption rather than drawn half.
     pub fn heatmap(
@@ -1404,15 +1470,15 @@ pub mod charts {
         let colors = Palette::LIGHT;
         let ncols = cols.len().max(1);
         let cell_h = 22.;
+        let row_labels: Vec<String> = rows.iter().map(|r| r.label.clone()).collect();
+        let gutter = Plot::lane_gutter(&row_labels, 11., 800., 240., 0.45);
         let mut plot = Plot::new(title)
             .size(800., 62. + rows.len() as f64 * cell_h)
-            .margins(240., 16., 28., 34.)
+            .margins(gutter, 16., 28., 34.)
             .x(Domain::Categories {
                 labels: cols.to_vec(),
             })
-            .y(Domain::Categories {
-                labels: rows.iter().map(|r| r.label.clone()).collect(),
-            })
+            .y(Domain::Categories { labels: row_labels })
             .ticks(0, 0);
         let cell_w = plot.lane(true, ncols);
         let budget = max_cells.min(rows.len() * ncols);
@@ -1932,6 +1998,99 @@ mod tests {
         assert!(svg.contains("ms</text>"));
     }
 
+    /// The left gutter grows with the longest lane label but never past its cap, so a long case
+    /// name is not cut by the viewBox while short labels keep the chart's own proportions.
+    #[test]
+    fn lane_gutter_widens_for_labels_without_losing_the_plot() {
+        let narrow = Plot::lane_gutter(&["case".into()], 11., 800., 240., 0.45);
+        assert_eq!(
+            narrow, 240.,
+            "a short label must not shrink the minimum gutter"
+        );
+        let needed = Plot::lane_gutter(&["x".repeat(40)], 11., 800., 240., 0.45);
+        assert!(
+            (needed - (40. * 11. * 0.6 + 12.)).abs() < 0.01,
+            "gutter should fit the label: {needed}"
+        );
+        let capped = Plot::lane_gutter(&["x".repeat(400)], 11., 800., 240., 0.45);
+        assert!(
+            (capped - 800. * 0.45).abs() < 0.01,
+            "gutter must stay capped: {capped}"
+        );
+    }
+
+    /// Text starting left of the viewBox is never painted, so an overlong lane label is shortened
+    /// in the middle — keeping both the case-name prefix and the tail that discriminate the row —
+    /// while the complete label stays reachable on hover.
+    #[test]
+    fn lane_labels_elide_in_the_middle_and_keep_their_full_text() {
+        let long = "cache-benchmark/hash-fnv1a-small / wall (ns) / candidate";
+        let mut plot = Plot::new("gutter")
+            .size(800., 120.)
+            .margins(240., 16., 12., 26.)
+            .y(Domain::Categories {
+                labels: vec![long.into(), "case".into()],
+            });
+        plot.lane_label(0., long, 11.);
+        plot.lane_label(1., "case", 11.);
+        let svg = plot.svg();
+
+        assert!(
+            svg.contains(&format!("<g><title>{long}</title>")),
+            "elided label lost its full-text hover"
+        );
+        let group = svg.find("<g><title>").unwrap();
+        let text_open = group + svg[group..].find("<text").unwrap();
+        let content = text_open + svg[text_open..].find('>').unwrap() + 1;
+        let drawn = &svg[content..content + svg[content..].find("</text>").unwrap()];
+        let fits = ((240.0f64 - 6.) / (11. * 0.6)).floor() as usize;
+        assert!(
+            drawn.contains('…'),
+            "expected an elided label, got {drawn:?}"
+        );
+        assert!(
+            drawn.chars().count() <= fits,
+            "{drawn:?} is {} chars in a gutter holding {fits}",
+            drawn.chars().count()
+        );
+        assert!(
+            drawn.starts_with("cache-benchmark/") && drawn.ends_with("candidate"),
+            "elision cut an end instead of the middle: {drawn:?}"
+        );
+        assert_eq!(
+            svg.matches("<g><title>").count(),
+            1,
+            "only the label that needs it is wrapped"
+        );
+        assert!(
+            svg.contains(">case</text>"),
+            "a label that fits must be drawn unchanged"
+        );
+    }
+
+    #[test]
+    fn elided_labels_never_exceed_the_width_budget() {
+        let text = "cache-benchmark/hash-fnv1a-small / wall (ns) / candidate";
+        let count = text.chars().count();
+        let (whole, elided) = elide_middle(text, count);
+        assert!(
+            !elided && whole == text,
+            "a label that fits must not change"
+        );
+        for budget in [1, 2, 3, 5, 12, count - 1] {
+            let (short, elided) = elide_middle(text, budget);
+            assert!(elided, "{budget} chars cannot hold {count}");
+            assert!(
+                short.chars().count() <= budget,
+                "{short:?} overflows a budget of {budget}"
+            );
+            assert!(
+                short.starts_with('c') && (budget < 3 || short.ends_with('e')),
+                "a budget of {budget} chars lost the head instead of the middle: {short:?}"
+            );
+        }
+    }
+
     #[test]
     fn bars_plot_signed_extents_on_both_sides_of_zero() {
         let rows = vec![
@@ -1942,6 +2101,35 @@ mod tests {
         assert!(svg.matches("<line").count() >= 3);
         assert!(svg.contains("first") && svg.contains("second"));
         assert!(!svg.contains("width=\"-"));
+    }
+
+    /// A row name longer than the gutter must lose its middle, not its head or its tail, and the full
+    /// label has to stay reachable on hover — text starting left of the viewBox is never painted.
+    #[test]
+    fn bar_rows_keep_long_labels_inside_the_canvas() {
+        let long = "cache-benchmark/heap-alloc-scattered / wall (ns) / candidate".to_string();
+        let rows = vec![
+            (long.clone(), 20., Decision::Regression),
+            ("short".to_string(), -20., Decision::Improvement),
+        ];
+        let svg = charts::bars("Deltas", &rows, "%", "note");
+        let gutter = Plot::lane_gutter(std::slice::from_ref(&long), 11., 720., 250., 0.45);
+        assert!(
+            gutter > 250.,
+            "the plot edge must move out for the longest row: {gutter}"
+        );
+        let fits = (((gutter - 6.) / (11. * MONO_EM)).floor() as usize).clamp(1, 90);
+        let (short, elided) = elide_middle(&long, fits);
+        assert!(elided, "{long} is longer than {fits} characters");
+        assert!(
+            svg.contains(&short),
+            "the drawn label should be the middle-elided row name: {short}"
+        );
+        assert!(short.starts_with("cache-benchmark/") && short.ends_with("/ candidate"));
+        assert!(
+            svg.contains(&format!("<g><title>{long}</title>")),
+            "the full label must stay on hover"
+        );
     }
 
     #[test]

@@ -90,3 +90,113 @@ Privacy tests cover streamed split literals, escaped secrets, allowlisted inheri
 Instrumentation cost was measured in a balanced system/tracked/phase A/B/C experiment (36 processes, 8 samples each). Both corrected comparisons were Inconclusive at the 5% practical margin; no zero-overhead or universal coefficient claim is made. Pilot simulation uses independent confirmation data, 2,000 fixed-seed experiments; the budget extrapolation remains a heuristic, not a power guarantee.
 
 Detailed feature contracts are in [README](../README.md) and [CHANGELOG](../CHANGELOG.md). Checksums are recorded in ignored `.airbug-bench/final20-evidence.json`. Raw artifacts are intentionally not committed. Window image goldens, compositor scanout/drop counts, non-Metal GPU success paths, actual query-device-failure recovery, remote CI execution and new browser visual validation are **not** established by these checks.
+
+## Browser validation of a generated report — 2026-12-05
+
+`bench/scripts/visual-acceptance.cjs` loaded documents of one real run of
+`bench/examples/cache-benchmark.rs` (`cargo airbug-bench run --protocol --repetitions 20 -- --json
+--profile quick`; 9 cases, 1 440 observations, 20 processes) in Chromium at 1280×900 and 390×844.
+The example is a plain binary (`cargo build --release -p airbug-bench --example cache-benchmark`), not a
+`[[bench]]` target, so it is built and handed to the runner instead of going through `cargo bench`.
+Each document was re-rendered from the stored artifacts with the code under test: the run report
+(`cargo airbug-bench bundle` → `report.html`), the summary document
+(`cargo airbug-bench analyze --format html`, also with `--summary-scale logarithmic`), and the
+experiment document (`cargo airbug-bench report … --output …html`) twice — once for a single run and
+once as `report .airbug-bench/gapclose2 --baseline .airbug-bench/gapclose`, the only document that
+carries the effect forest and the point-estimate bars. A baseline has to come from the same machine
+state: `cache-fixed --baseline cache-demo` renders `Comparison unavailable: incompatible environments`
+because the two runs differ in `kernel` (27.3.0 against 25.6.0) and `host`, and
+`bench/src/analysis.rs:176` compares the environment block exactly.
+
+- Charts render: 65 `<svg>` in the run report, 19 in each summary document, 11 in the single-run
+  experiment document, 58 in the comparison document; 1 table in the first three, 2 and 12 in the last
+  two; 0 `<svg>` without a `<text>` anywhere. The comparison document draws
+  `Effect estimates and confidence intervals` (9 intervals), `Point estimates by metric` (9 bars),
+  `Median per process` (180 cells) and the violin summary. Element screenshots of
+  `Median per process` and `wall violin summary` show them drawn, not as blank boxes.
+- Readability: page overflow 0 px and 0 elements clipped outside a scroller in every document and
+  viewport, and 0 `<svg text>` reaching outside its own `viewBox`; 9 143 characters of text in the run
+  report, 17 889 in the linear summary document, 17 942 in the logarithmic one, 4 752 in the single-run
+  experiment document, 61 619 in the comparison document.
+- Controls work: case search `85->76->85` (run report) and `38->2->38` (summary document) visible
+  rows, details and sections. On the run report the row counter itself goes `9 / 9` → `1 / 9` →
+  `9 / 9`, while its 74 chart accordions stay visible: the search filters the measurement table, not
+  the document. A summary toggled, a sortable header clicked, and in-page navigation reached
+  `#report-section-1` (scroll y 707 wide, 769 narrow) from the contents index, which the shipped script
+  fills at runtime with 69 section and chart links (24 on the single-run experiment document, 102 on
+  the comparison document). The outcome `<select>` with its 8 options (`All outcomes`, `regression`,
+  `error`, `unavailable`, `inconclusive`, `uncompared`, `diagnostic`, `passed_comparison`) and the
+  `#expand`/`#collapse` buttons sit in `nav#collection-tools`, which `bench/src/report-template.html:16`
+  unhides only when `article[data-outcome]` exists — so they are reachable on the experiment documents
+  (`cargo airbug-bench report … --output …html`) and stay hidden on the run and summary documents. On those
+  experiment documents the filter is exercised too: on the single-run one `All -> 1`, `regression -> 0`, `error -> 1`,
+  on the comparison one `All -> 1`, `regression -> 0`, `error -> 0`, `inconclusive -> 1` (that pair
+  differs by less than the declared margin), and the row counter follows `37 / 37` → `4 / 37` →
+  `37 / 37`. `#collapse` closes every `<details>`; `#expand` only opens the ones inside a visible
+  `article:not([hidden])` (`bench/src/report-template.html:16`), which is why it moves 11 of the 12
+  accordions on an experiment document and none on a run document that has no articles. Navigation
+  between the summary and the case views was measured in both directions: from the index to
+  `#report-section-4` (`Median per process`, scroll y 1988, its `<svg>` in view) and to
+  `#report-section-65` (`cache-benchmark/hash-fnv1a-large …`, y 6427), and a cold load of
+  `report.html#report-section-66` landed at that caption (top 20 px) with the enclosing `<details>`
+  opened by the script, so a bookmark into a collapsed chart reaches the chart rather than empty space.
+- No page or console errors in either viewport. Hover detail was measured separately over every
+  visible mark using Chromium's own rule: a mark's tooltip is the first `<title>` on the mark **or on
+  any ancestor**, and `Plot::rect` wraps each cell in `<g><title>…</title><rect/></g>`, so the text is
+  not a child of the shape. Looking only for a child — as this section did until now — counted every
+  heatmap cell as unlabelled; that reading was wrong and is replaced here. With the ancestor rule the
+  run report holds 824 marks, 692 of them labelled (180 only through the wrapping `<g>`), and all 132
+  unlabelled ones are chart chrome: one plot background and one axis frame per chart plus the heatmap's
+  two legend swatches. The summary document holds 425 marks, 387 labelled, and its 38 unlabelled are the
+  same backgrounds and frames. No data mark is missing a tooltip. Three heatmap cells were confirmed
+  independently of the DOM walk: the pixel at a cell's centre hit-tests to the `<rect>` whose ancestor
+  `<title>` is the expected label, and Chromium's accessibility tree gives that wrapping `<g>`
+  `role="group"` with the same name while the `<rect>` itself is `role="none"`. The report has no custom
+  tooltip layer (no tooltip element in `bench/src/report-template.html`), so hover detail is the
+  browser's native `<title>` rendering, which a screenshot cannot capture. The single-run experiment
+  document holds 402 marks with 378 labelled (all 180 heatmap cells labelled only through their
+  wrapping `<g>`) and 24 unlabelled chrome; the comparison document holds 4 720 marks with 4 619
+  labelled, 1 109 of them through an ancestor, and the same 101 backgrounds and frames. Counting bar
+  rows needs care: `Plot::bar` draws a horizontal stroke, whose geometry box is 0 px tall, so a filter
+  on `getBoundingClientRect()` drops them even though they paint a 16.7 px band. Measured over the
+  stroke band instead, the 9 bars of `Point estimates by metric` hit-test to their own `<path>` 3 times
+  out of 3, and the 9 forest intervals likewise.
+- Lane labels were cut. 18 `<text>` nodes began left of their `viewBox` and are therefore not painted at
+  all: 9 in the violin summary (14–76 px lost) and 9 in `Median per process` (128–178 px lost), which is
+  what produced readings like `-nv1a-small / wall (ns) / candidate`. `charts::heatmap`, `charts::bars`
+  and `violin::figure` now size the left gutter from their longest label (`Plot::lane_gutter`: at most 45%
+  of the canvas, never below the chart's own minimum) and `Plot::lane_label`, which `Plot::bar` uses the
+  same way, shortens what still does not fit **in the middle**, keeping the full text on hover. Re-measured
+  on the regenerated documents: 0 `<text>` outside its canvas. In the run report 7 heatmap labels need
+  elision and draw 53 of their 55–60 characters with the complete name in a `<title>`; in the comparison
+  document 6 do, while the 9 bar rows (39–48 characters) now fit whole: the left margin moved from
+  its old fixed 250 to the 45% cap of 324, so a 48-character label ends 1.2 px inside the canvas where it
+  used to start 73 px outside it. Covered by `lane_gutter_widens_for_labels_without_losing_the_plot`,
+  `lane_labels_elide_in_the_middle_and_keep_their_full_text` and
+  `bar_rows_keep_long_labels_inside_the_canvas`. `charts::timeline` took the same gutter helper but no
+  generated report calls it yet — only `bench/examples/viz_gallery.rs` renders it — so its behaviour is
+  proven by those unit tests, not by a browser.
+- Screenshots `<file>-{wide,narrow}[-full].png` — 20 of them, 16 for the run, summary and single-run
+  experiment documents and 4 for the comparison document — were written to a scratch directory and are
+  not committed, like the rest of the run artifacts. The harness reports the same controls on the
+  comparison document: `search 54->2->54; select 8; #expand open=11; #collapse open=0; details toggled;
+  sort clicked; nav #report-section-1 y=910; hover ok`, with 4 497 `<title>` elements and 211 form
+  controls in its DOM. Its first attempt died on `page.screenshot: Timeout 30000ms` while capturing the
+  1 MB document full-page on a loaded machine. The harness now gives a capture 120s, records a failed
+  capture in that page's `errors` instead of aborting the run, and exits nonzero when any page reported
+  one — verified against a read-only output directory, where both rows still carried their chart counts
+  and the run exited 1 — and a call with no file arguments prints the usage line and exits 2 instead of
+  reporting an empty green run. That timeout is a harness limit, not a rendering failure.
+
+One legibility limit remains and it is a presentation policy, not a rendering failure.
+`violin::figure` fits the shared x axis to the kernel support of every lane, so the `wall (ns)` figure
+runs from −1 000 000 to 3 000 000 ns — the negative bound is Gaussian tail, no duration is negative —
+and each body is read against that span: `soa-pattern` 542 px, `aos-pattern` 314,
+`heap-alloc-scattered` 166, `hash-fnv1a-large` 33, `random-scattered` 25, and 1.8–5.4 px for
+`arena-alloc-small`, `hash-crc32-small`, `hash-fnv1a-small` and `sequential-warm` on a 960-unit canvas.
+The per-violin normalization covers density height only, never the axis, so those four collapse into
+hairlines. The documented knob already resolves it: `Suite::summary_scale`/`summary_scale_case`, or
+`--summary-scale logarithmic` on `analyze`, re-render the same nine lanes 257–471 px wide with every
+shape readable. Clipping the default domain to robust percentiles would change what the figure means in
+every report, so that is left to the owner. `test-report-navigation.cjs` cannot see any of this, because
+it drives the shipped script through a DOM test double rather than a browser.

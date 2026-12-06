@@ -36,6 +36,44 @@ impl Executor for LocalExecutor {
         }
     }
 }
+// Erase only the importing executor's type. The future stays pinned on
+// the stack and its output remains typed at the benchmark call site.
+trait ErasedExecutor {
+    fn run(&mut self, future: std::pin::Pin<&mut dyn Future<Output = ()>>);
+}
+impl<E: Executor> ErasedExecutor for E {
+    fn run(&mut self, future: std::pin::Pin<&mut dyn Future<Output = ()>>) {
+        self.block_on(future);
+    }
+}
+
+type ExecutorFactory<'a> = dyn Fn() -> Box<dyn ErasedExecutor + 'a> + Send + Sync + 'a;
+
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct ExecutorDefault<'a>(Option<Arc<ExecutorFactory<'a>>>);
+impl<'a> ExecutorDefault<'a> {
+    pub(crate) fn new<E: Executor + 'a>(factory: impl Fn() -> E + Send + Sync + 'a) -> Self {
+        Self(Some(Arc::new(move || Box::new(factory()))))
+    }
+
+    pub fn create(&self) -> impl Executor + 'a + use<'a> {
+        RegisteredExecutor(self.0.as_ref().map(|factory| factory()))
+    }
+}
+
+struct RegisteredExecutor<'a>(Option<Box<dyn ErasedExecutor + 'a>>);
+impl Executor for RegisteredExecutor<'_> {
+    fn block_on<F: Future>(&mut self, future: F) -> F::Output {
+        let Some(executor) = &mut self.0 else {
+            return LocalExecutor.block_on(future);
+        };
+        let mut output = None;
+        executor.run(std::pin::pin!(async { output = Some(future.await) }));
+        output.expect("executor must drive the future to completion")
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
 impl Cancellation {

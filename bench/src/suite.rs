@@ -130,6 +130,7 @@ pub struct Suite<'a> {
     inherited_threads: Option<Vec<usize>>,
     inherited_threads_disabled: bool,
     registration_drop: Option<DropPolicy>,
+    registration_executor: crate::workloads::ExecutorDefault<'a>,
     registration_batch: Option<BatchPolicy>,
     console_output: ConsoleOutput,
     console_color: crate::ConsoleColor,
@@ -158,6 +159,7 @@ impl<'a> Suite<'a> {
             inherited_threads: None,
             inherited_threads_disabled: false,
             registration_drop: None,
+            registration_executor: Default::default(),
             registration_batch: None,
             console_output: ConsoleOutput::Normal,
             console_color: crate::ConsoleColor::Auto,
@@ -210,6 +212,26 @@ impl<'a> Suite<'a> {
             std::panic::resume_unwind(payload);
         }
         self
+    }
+    #[doc(hidden)]
+    pub fn registration_executor(&self) -> crate::workloads::ExecutorDefault<'a> {
+        self.registration_executor.clone()
+    }
+    #[doc(hidden)]
+    pub fn with_executor_default<E: crate::workloads::Executor + 'a>(
+        &mut self,
+        factory: impl Fn() -> E + Send + Sync + 'a,
+        register: impl FnOnce(&mut Self),
+    ) {
+        let previous = std::mem::replace(
+            &mut self.registration_executor,
+            crate::workloads::ExecutorDefault::new(factory),
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| register(self)));
+        self.registration_executor = previous;
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
     }
     #[doc(hidden)]
     pub fn inherited_thread_counts(&self) -> Option<Vec<usize>> {
