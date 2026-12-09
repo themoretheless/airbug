@@ -70,8 +70,48 @@ Define local processes and containers in `.airbug/stack.json` (or `airbug.stack.
 
 - Always surfaces built-in `airbug-hub` and `otlp-collector` plus discovered Docker containers even without a `stack.json`.
 - `airbug-hub up` starts the hub, OTLP collector, and all stack resources in topological `depends_on` order, and tears them down cleanly on Ctrl+C / exit.
-- Automatically injects `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `AIRBUG_ERR_ENDPOINT`, `AIRBUG_SENTRY_DSN`, and .NET Aspire-compatible `SERVICES__<NAME>__HTTP` service discovery variables into every child process.
+- Automatically injects `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `AIRBUG_DASHBOARD=1`, `AIRBUG_HUB`, `AIRBUG_ERR_ENDPOINT`, `AIRBUG_SENTRY_DSN`, and .NET Aspire-compatible `SERVICES__<NAME>__HTTP` service discovery variables into every child process.
 - Captures per-resource `stdout`/`stderr` ring buffers (`GET /api/v1/resources/:name/logs`) and masks secret environment variables (`PASSWORD`, `SECRET`, `TOKEN`, `KEY`, `DSN`, `AUTH`, `CREDENTIAL`).
+
+### Dashboard mode for applications (`airbug-dashboard`)
+
+Applications opt into the dashboard with one call; without the launch flag it
+is a no-op, so production builds are unaffected.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dashboard = airbug_dashboard::init("checkout-api")?;
+    // traces, metrics, logs, panics and errors now go to the hub
+    dashboard.shutdown()?;
+    Ok(())
+}
+```
+
+```sh
+# terminal A: hub + OTLP collector
+cargo run -p airbug-hub -- serve --root . --collector
+# terminal B: application in dashboard mode
+AIRBUG_DASHBOARD=1 cargo run -p my-api
+```
+
+`cargo airbug up` already injects `AIRBUG_DASHBOARD=1` and `AIRBUG_HUB` into
+every `.airbug/stack.json` resource, so no extra flags are needed there.
+`AIRBUG_DASHBOARD=0` turns the mode off explicitly.
+
+| Signal | Where it lands |
+|--------|----------------|
+| Traces, metrics, logs | OTLP/HTTP collector (`:4318`) → `#/traces`, `#/metrics`, `#/logs` |
+| `tracing` events | OTel logs via `airbug_otel::tracing_layer()` (installed when the process has no subscriber) |
+| Panics and errors | `POST /api/v1/errors` → `#/issues` |
+| Profiles | `airbug_otel::export_profiles_http(guard.profiles_endpoint(), ...)` → `#/profiles` |
+
+Run the bundled example:
+
+```sh
+AIRBUG_DASHBOARD=1 cargo run -p airbug-dashboard --example app
+```
+
+Details and the full environment table: [client/README.md](client/README.md).
 
 ### Sentry-grade Issue Intelligence & Envelope Receiver (`#/issues`)
 

@@ -43,6 +43,8 @@ cargo run -p airbug-hub -- serve --root . --collector
 issues every 5 s (`FEEDS` in `dash/hub/static/js/main.js`). The port is fixed and there
 is no token, so the link stays valid across restarts. Hand it over
 anyway only after the checks below — every one of them degrades silently to an empty page.
+Applications that use `airbug-dashboard` join with `AIRBUG_DASHBOARD=1` (`cargo airbug up`
+injects it together with `AIRBUG_HUB`); see `dash/client/README.md`.
 
 **Several hubs at once:** each hub has its own `hub_id`, printed by `/api/v1/status`. A shared
 port is not enough then — a hub started for another project swallows this project's errors. Point

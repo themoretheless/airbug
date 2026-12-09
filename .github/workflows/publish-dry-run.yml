@@ -9,6 +9,7 @@ on:
       - 'run/**'
       - 'err/**'
       - 'otel/**'
+      - 'dash/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/publish-dry-run.yml'
@@ -71,6 +72,6 @@ jobs:
       - name: Validate package file lists for dependent crates
         run: |
           set -euo pipefail
-          for pkg in airbug airbug-bench cargo-airbug-bench; do
+          for pkg in airbug airbug-bench cargo-airbug-bench airbug-dashboard; do
             cargo package --list -p "$pkg"
           done

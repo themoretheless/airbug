@@ -251,6 +251,12 @@ impl ResourceManager {
             "AIRBUG_SENTRY_DSN".into(),
             format!("http://airbug@127.0.0.1:{}/1", self.hub_port),
         );
+        // Applications built with `airbug-dashboard` opt into dashboard mode
+        // with this flag; a stack entry can still override either value.
+        env.entry("AIRBUG_DASHBOARD".into())
+            .or_insert_with(|| "1".into());
+        env.entry("AIRBUG_HUB".into())
+            .or_insert_with(|| format!("http://127.0.0.1:{}", self.hub_port));
 
         // Service discovery env vars across all stack resources (including self)
         for peer in all.values().map(|r| &r.spec).chain(std::iter::once(spec)) {

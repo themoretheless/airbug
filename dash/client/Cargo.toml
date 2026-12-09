@@ -1,0 +1,21 @@
+[package]
+name = "airbug-dashboard"
+version = "0.11.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository = "https://github.com/themoretheless/airbug"
+description = "One-call dashboard mode for applications: OTLP traces, metrics, logs, and error reporting to a local airbug-hub"
+keywords = ["observability", "opentelemetry", "tracing", "dashboard"]
+categories = ["development-tools::debugging"]
+include = ["src/**", "examples/**", "Cargo.toml", "README.md", "CHANGELOG.md"]
+
+[dependencies]
+airbug-err = { path = "../../err", version = "0.11.0" }
+airbug-otel = { path = "../../otel", version = "0.11.0", default-features = false, features = [
+    "otlp-http",
+    "tracing-bridge",
+] }
+thiserror.workspace = true
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
