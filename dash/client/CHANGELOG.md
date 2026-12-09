@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- Version aligned with the rest of the airbug workspace at 0.12.1: `airbug-err` and `airbug-otel` carry the `serde_json` 1.0.157 fix and the non-yanked `serde` 1.0.230. No functional change.
+
 ## 0.12.0
 
 ### Added
