@@ -29,6 +29,17 @@ Live benchmark: http://127.0.0.1:8790/#/run/bench-<ms>-<pid>
 5. The command exits when `status-final.json`, `run.json` and `report.html|json|md` are saved;
    there is no server to stop. The hub keeps serving the page afterwards.
 
+## A list of bench projects from different repositories
+
+`cargo airbug-bench bench --manifest-path <workspace>/Cargo.toml --output <dir>` builds every
+registered target of the workspace (`[package.metadata.airbug_bench] targets`) and measures them
+sequentially in one session: one link, one hub page with a row per project, and
+`<dir>/<i>-<package>-<target>/` with each project's own `run.json`, logs and report. Targets run
+with their own manifest directory as cwd, so workspace members may be separate git repositories.
+`run --plan` variants carry per-program `path/args/env/cwd` too, but compare the same cases: in
+protocol mode a worker with a different case set is rejected. Use `bench` for a list of projects.
+Repeatable check: `python3 bench/scripts/test-multi-repo-session.py`.
+
 ## Notes
 
 - The page: progress with the current variant and an ETA, the matrix grid, captured output,

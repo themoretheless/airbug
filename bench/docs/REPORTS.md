@@ -115,6 +115,31 @@ CI). Ошибки и отмена после начала измерений с�
 Флаги `--ui`, `--no-ui`, `--no-open` принимаются и игнорируются, чтобы старые скрипты не ломались;
 `cargo airbug-bench serve` сообщает, куда переехал интерфейс.
 
+### Список бенч-проектов из разных репозиториев
+
+`cargo airbug-bench bench --manifest-path <workspace>/Cargo.toml --output <dir>` находит все
+зарегистрированные bench-цели workspace (`[package.metadata.airbug_bench] targets`), сначала
+собирает их все, затем меряет последовательно в **одной сессии**: одна строка `Live benchmark:`,
+одна страница хаба со строкой на каждый проект и каталог `<dir>/<i>-<package>-<target>/` со своими
+`run.json`, логами и отчётом. Цель запускается с cwd своего манифеста, поэтому участники workspace
+могут быть отдельными git-репозиториями:
+
+```toml
+# агрегирующий Cargo.toml; у каждого участника может быть свой .git
+[workspace]
+resolver = "2"
+members = ["proj-a", "proj-b", "proj-c"]
+```
+
+Пока сессия идёт, хаб суммирует `progress.json` дочерних каталогов, поэтому прогресс и ETA видны
+сразу; после завершения страница собирает кейсы всех частей в один explorer (номера процессов
+у каждой части свои, при слиянии они разводятся смещением). `run --plan` с `variants` тоже несёт
+у каждой программы свои `path/args/env/cwd`, но сравнивает варианты **одних и тех же кейсов**:
+в protocol-режиме runner отклоняет процесс, чей набор кейсов или контракты отличаются от первого
+ («worker cases/contracts or disabled cases changed across processes»). Для A/B/C одной нагрузки
+— `run --plan`, для списка разных проектов — `bench`. Повторяемая проверка:
+`python3 bench/scripts/test-multi-repo-session.py`.
+
 ### Relative bootstrap distributions from saved runs
 
 For two independent runs, export relative mean and median changes without rerunning

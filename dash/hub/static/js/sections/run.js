@@ -134,6 +134,30 @@ function eta(p) {
   return left < 1 ? "" : `about ${TR ? TR.fmtDuration(left) : Math.round(left) + " s"} left`;
 }
 
+// A matrix or multi-target session keeps run.json one level down, one directory per cell.
+// Process numbers restart in every cell, so offset them to keep merged samples apart.
+async function sessionRunJson() {
+  if (run.has_run_json) return getJson(run.files + "run.json").catch(() => null);
+  const cells = (run.cells || []).filter(c => c.has_run_json);
+  const parts = (await Promise.all(cells.map((c, i) =>
+    getJson(run.files + c.name + "/run.json").then(j => ({ j, i })).catch(() => null)))).filter(Boolean);
+  if (!parts.length) return null;
+  if (parts.length === 1) return parts[0].j;
+  // Matrix cells repeat the same case ids; prefix them so merged samples stay per cell.
+  const seen = new Map();
+  for (const { j } of parts) for (const c of j.cases || []) seen.set(c.id, (seen.get(c.id) || 0) + 1);
+  const collide = [...seen.values()].some(n => n > 1);
+  const merged = { status: "complete", environment: parts[0].j.environment || {}, cases: [], observations: [], notes: [] };
+  for (const { j, i } of parts) {
+    const tag = collide ? cells[i].name + "/" : "";
+    merged.cases.push(...(j.cases || []).map(c => tag ? { ...c, id: tag + c.id } : c));
+    for (const o of j.observations || []) merged.observations.push({ ...o, case: tag + (o.case || ""), process: i * 100000 + Number(o.process || 0) });
+    for (const n of j.notes || []) if (!merged.notes.includes(n)) merged.notes.push(n);
+    if (j.status && j.status !== "complete") merged.status = j.status;
+  }
+  return merged;
+}
+
 async function benchResults(body, fresh) {
   const needMount = fresh || !$("run-explorer") || benchHostRunId !== run.run_id;
   if (needMount) {
@@ -175,9 +199,9 @@ async function benchResults(body, fresh) {
     : pctText;
   $("run-cells").innerHTML = cellGrid();
 
-  const nextKey = `${run.run_id}|${state()}|${run.updated_at_ms || 0}|${run.has_run_json}`;
-  if (run.has_run_json && runJsonKey !== nextKey) {
-    const data = await getJson(run.files + "run.json").catch(() => null);
+  const nextKey = `${run.run_id}|${state()}|${run.updated_at_ms || 0}|${run.has_run_json}|${(run.cells || []).length}`;
+  if (runJsonKey !== nextKey) {
+    const data = await sessionRunJson();
     if (data) {
       lastRunJson = data;
       runJsonKey = nextKey;

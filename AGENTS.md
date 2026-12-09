@@ -27,7 +27,10 @@ cargo airbug-bench run --program ./target/release/mybench --output .airbug-bench
 - `AIRBUG_DASHBOARD=0` keeps the session out of the run store — use it for strict,
   timing-sensitive measurements and say that you chose accuracy over the live page.
 - `--dry-run` writes nothing. `--ui`, `--no-ui`, `--no-open` are accepted and ignored;
-  `cargo airbug-bench serve` no longer exists.
+  `cargo airbug-bench serve` only errors with a pointer to the hub.
+- A list of bench projects (workspace members may be separate git repositories) is one session:
+  `cargo airbug-bench bench --manifest-path <workspace>/Cargo.toml --output <dir>`; see
+  `bench/docs/REPORTS.md` and `bench/scripts/test-multi-repo-session.py`.
 
 ## Traces, metrics, logs, errors: one hub, fixed address
 
