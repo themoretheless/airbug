@@ -9,6 +9,7 @@ on:
       - 'airbug-bench-v*'
       - 'airbug-err-v*'
       - 'airbug-otel-v*'
+      - 'airbug-dashboard-v*'
       - 'airbug-mon-v*'
       - 'airbug-hub-v*'
       - 'airbug-run-v*'

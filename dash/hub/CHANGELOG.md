@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+## 0.12.0
+
 - Adopted `airbug` (`unit`) mocks, `CallSequence`, `CompletionBarrier`, property shrinking, and canonical JSON snapshots for `HubApp` / `IssueStore` / `SymbolStore` / `StreamHub` testing (`tests/unit_service_adoption.rs`).
 - Debug symbol server, symbolication lookup, and Relay-style PII scrubbing/upstream forwarding (`symbols.rs`).
 - Streaming benchmark progress transports (`stream.rs`: WebSocket, SSE, HTTP fragments, GraphQL subscriptions, JSONL) with bounded timeouts and integration tests (`tests/symbols_and_streams.rs`).
+- Multi-target and matrix sessions merge their per-cell `run.json` into one run explorer (ids and process numbers are offset per cell).
+- `cargo airbug up` injects `AIRBUG_DASHBOARD=1` and `AIRBUG_HUB` into stack resources, so applications using `airbug-dashboard` report without extra flags.
 
 ## 0.11.0
 

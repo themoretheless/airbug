@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+## 0.12.0
+
 - Configurable PII and secret scrubbing engine (`scrub.rs`: `ScrubAction`, `ScrubRule`) across headers, tags, extra fields, and exception/breadcrumb text.
 - Isolated scope stack helpers (`push_scope` / scope contexts), frame instruction/symbol addresses, and `debug_images` metadata.
 - Ecosystem integrations (`integrations.rs`): `HttpRequestMeta`, `HttpMiddleware`, `tracing-subscriber` layer, and optional `tower` service middleware.
+- The HTTP transport honours flush deadlines and bounds its queue, so shutdown no longer loses queued events.
 
 ## 0.11.0
 

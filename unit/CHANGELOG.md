@@ -1,5 +1,7 @@
 # Unreleased
 
+# 0.12.0
+
 - `UpdateMode::InlineSource` for rewriting inline snapshot expectations in Rust test source files.
 - `Prop::shrink_from` and `Shrink` trait for minimal counterexample shrinking.
 - `GenericMock` supporting type-erased generic trait methods in `#[airbug::mock]`, `CompletionBarrier::await_done`, and `tests/service_pilot.rs`.

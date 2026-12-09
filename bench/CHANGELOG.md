@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0
+
 - Reports: lane labels no longer start left of the chart canvas, where they were not painted at all. The
   left gutter of the median-per-process heatmap, the effect bars, the violin summary and the timeline
   (which the chart gallery renders, no report yet) is now sized from the longest label (up to 45% of the
@@ -21,6 +23,7 @@
 - Curated workload catalog (`catalog`, `benches/catalog.rs`, `tests/catalog.rs`): `#22–1000` systems, RNG/hash, algorithms, concurrency (including ABA-tagged bounded-arena `MpmcQueue`, `TreiberStack`, `SpscRing`, `SeqLock`, `TicketLock`, `StripedCounter`), and post-quantum/lattice crypto (`ntt_forward`/`ntt_inverse`/`ntt_basemul` for ML-KEM/Kyber `q=3329, N=256`, Ring-LWE, Lamport OTS, Winternitz WOTS+, Merkle tree, branchless `ct_eq`/`ct_select_u64`).
 - `cargo-airbug-bench`: 14 CI/edge provider templates (`ci --provider <name>`), curated matrix `presets` (`presets.rs`, `presets --export`), enriched `doctor` capability probes, Linux RAPL energy + Windows/macOS CPU kHz fallbacks and correlation in `host.rs`, commit author/timestamp metadata in `revisions.rs`, and Windows hardlink fallback + retry atomicity in `baseline.rs`.
 - `bench/integrations/forma`: `TrackingAllocator<memory::Allocator<System>>`, `--alloc-stacks <DIR>` exporting `alloc-stacks.{json,html,folded}` outside timing, `window.rs` `Frames` lifecycle tracking, and in-workspace `tests/forma_signals.rs` contract coverage.
+- `cargo airbug-bench bench --manifest-path <workspace>/Cargo.toml` measures a list of bench projects from separate git repositories in one session; the run page explorer merges their results.
 
 ## 0.11.0
 

@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "airbug"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug-checkout-domain",
  "airbug-macros",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-bench"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug",
  "airbug-bench-macros",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-bench-macros"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "proc-macro-crate",
  "quote",
@@ -188,21 +188,21 @@ dependencies = [
 
 [[package]]
 name = "airbug-checkout-domain"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug",
 ]
 
 [[package]]
 name = "airbug-containers"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "airbug-dashboard"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug-err",
  "airbug-otel",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-err"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "backtrace",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-hub"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug",
  "airbug-bench",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-macros"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-mon"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug-otel",
  "crossbeam-channel",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-otel"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug-bench",
  "airbug-err",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-run"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-testrun"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug-run",
  "ctrlc",
@@ -876,14 +876,14 @@ dependencies = [
 
 [[package]]
 name = "cargo-airbug"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug-testrun",
 ]
 
 [[package]]
 name = "cargo-airbug-bench"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "airbug-bench",
  "airbug-run",
