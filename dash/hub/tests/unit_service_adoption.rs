@@ -4,15 +4,6 @@
 //! `FixtureContext` + `#[derive(Generate)]`, `Prop::for_all_shrunk`, `Snapshots`,
 //! `SoftAssert`, and `assert_that` without binding TCP loopback sockets.
 
-use airbug_test::checks::SoftAssert;
-use airbug_test::fixture::{FixtureContext, Generate as _, GenerationError};
-use airbug_test::mock::Capture;
-use airbug_test::native::TempDir;
-use airbug_test::order::{CallSequence, CompletionBarrier};
-use airbug_test::prop::{Prop, PropError};
-use airbug_test::snapshot::{JsonMode, Snapshots, UpdateMode};
-use airbug_test::verify::{VerifyMocks, with_mocks};
-use airbug_test::{assert_that, prelude::Matcher};
 use airbug_err::{
     DebugImage, EVENT_SCHEMA_VERSION, Event, Exception, Frame, Severity, Stacktrace, User,
 };
@@ -22,6 +13,15 @@ use airbug_hub::event_model::{EventEnvelope, Signal};
 use airbug_hub::issues::{IngestResponse, Issue, IssueStore, IssuesList};
 use airbug_hub::stream::StreamHub;
 use airbug_hub::symbols::parse_hex_or_dec;
+use airbug_test::checks::SoftAssert;
+use airbug_test::fixture::{FixtureContext, Generate as _, GenerationError};
+use airbug_test::mock::Capture;
+use airbug_test::native::TempDir;
+use airbug_test::order::{CallSequence, CompletionBarrier};
+use airbug_test::prop::{Prop, PropError};
+use airbug_test::snapshot::{JsonMode, Snapshots, UpdateMode};
+use airbug_test::verify::{VerifyMocks, with_mocks};
+use airbug_test::{assert_that, prelude::Matcher};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;

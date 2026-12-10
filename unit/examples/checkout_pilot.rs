@@ -1,5 +1,5 @@
-use airbug_test::{CallSequence, with_mocks};
 use airbug_checkout_domain::*;
+use airbug_test::{CallSequence, with_mocks};
 fn main() {
     let scenario = std::env::args().nth(1).unwrap_or_else(|| "success".into());
     assert!(

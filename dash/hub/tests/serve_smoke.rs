@@ -628,7 +628,7 @@ fn write_fixture(root: &Path) {
         root.join("Cargo.toml"),
         format!(
             "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dev-dependencies]\nairbug = {{ path = '{}' }}\n\n[workspace]\n",
+             [dev-dependencies]\nairbug-test = {{ path = '{}' }}\n\n[workspace]\n",
             unit.display()
         ),
     )

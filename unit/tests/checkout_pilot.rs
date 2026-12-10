@@ -1,6 +1,6 @@
 #![cfg(feature = "macros")]
-use airbug_test::{CallSequence, with_mocks};
 use airbug_checkout_domain::*;
+use airbug_test::{CallSequence, with_mocks};
 
 struct Harness {
     payments: MockPayments,
