@@ -29,7 +29,7 @@ async-futures = ["dep:futures-executor"]
 async-smol = ["dep:smol"]
 
 [dependencies]
-airbug-test = { workspace = true, default-features = false }
+airbug-test.workspace = true
 backtrace = { version = "=0.3.76", optional = true }
 airbug-bench-macros = { workspace = true, optional = true }
 regex-automata = "0.4.18"

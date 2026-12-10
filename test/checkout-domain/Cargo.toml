@@ -17,4 +17,4 @@ default = ["macros"]
 macros = ["dep:airbug-test", "airbug-test/macros"]
 
 [dependencies]
-airbug-test = { workspace = true, default-features = false, optional = true }
+airbug-test = { workspace = true, optional = true }
