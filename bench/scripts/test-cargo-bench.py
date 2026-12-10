@@ -787,6 +787,67 @@ with tempfile.TemporaryDirectory(prefix="airbug-external-crate-") as directory:
     (fixture / "src/lib.rs").write_text(comparison_library, encoding="utf-8")
     (fixture / "benches/imported.rs").write_text(comparison_bench, encoding="utf-8")
     print("cargo bench: comparison attributes inherit per-field across crates and CLI overrides only specified fields")
+    comparison_library = (fixture / "src/lib.rs").read_text(encoding="utf-8")
+    comparison_bench = (fixture / "benches/imported.rs").read_text(encoding="utf-8")
+    (fixture / "src/lib.rs").write_text(
+        comparison_library
+        + '#[airbug_bench::group(name = "alloc-shapes", samples = 1, iterations = 3, warmup_ms = 0)]\n'
+        'pub mod alloc_shapes {\n'
+        '    #[bench] fn heap() -> Vec<u8> { vec![std::hint::black_box(7); std::hint::black_box(32)] }\n'
+        '    #[bench(args = [16usize])] fn sized(size: usize) -> Vec<u8> { vec![0; std::hint::black_box(size)] }\n'
+        '}\n'
+        '#[airbug_bench::group(name = "alloc-async", samples = 1, iterations = 2, warmup_ms = 0)]\n'
+        'pub mod alloc_async { #[bench] async fn pending() -> Vec<u8> { vec![std::hint::black_box(5); std::hint::black_box(16)] } }\n',
+        encoding="utf-8")
+    (fixture / "benches/imported.rs").write_text(
+        'use airbug_bench::alloc::TrackingAllocator;\n'
+        '#[global_allocator]\n'
+        'static ALLOCATOR: TrackingAllocator<std::alloc::System> = TrackingAllocator::new(std::alloc::System);\n'
+        '#[airbug_bench::suite(groups = [external_fixture::alloc_shapes], allocator = &crate::ALLOCATOR)] mod imported {}\n',
+        encoding="utf-8")
+    result = subprocess.run(
+        ["cargo", "bench", "--manifest-path", str(fixture / "Cargo.toml"), "--bench", "imported", "--offline", "--", "--test", "--json"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+        env=dict(environment, AIRBUG_DASHBOARD="0", CARGO_TARGET_DIR=str(ROOT / "target/parity-external")),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    tracked = json.loads(next(line.removeprefix("BENCH_RESULT=") for line in result.stdout.splitlines() if line.startswith("BENCH_RESULT=")))
+    assert [c["id"] for c in tracked["cases"]] == ["imported/alloc-shapes/heap", "imported/alloc-shapes/sized/16"], tracked
+    assert all(c["contract"]["alloc.scope"].startswith("current-thread") for c in tracked["cases"]), tracked
+    def counted(case, metric):
+        return next(o["value"] for o in tracked["observations"] if o["case"] == case and o["metric"] == metric)
+    assert counted("imported/alloc-shapes/heap", "alloc.count") == "1", tracked
+    assert counted("imported/alloc-shapes/heap", "alloc.bytes") == "32", tracked
+    assert counted("imported/alloc-shapes/sized/16", "alloc.bytes") == "16", tracked
+    print("cargo bench: an imported allocator default counts plain cases from another crate")
+    (fixture / "benches/imported.rs").write_text(
+        'use airbug_bench::alloc::TrackingAllocator;\n'
+        '#[global_allocator]\n'
+        'static ALLOCATOR: TrackingAllocator<std::alloc::System> = TrackingAllocator::new(std::alloc::System);\n'
+        '#[airbug_bench::suite(groups = [external_fixture::alloc_async], allocator = &crate::ALLOCATOR)] mod imported {}\n',
+        encoding="utf-8")
+    unsupported = subprocess.run(
+        ["cargo", "bench", "--manifest-path", str(fixture / "Cargo.toml"), "--bench", "imported", "--offline", "--", "--test", "--json"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+        env=dict(environment, AIRBUG_DASHBOARD="0", CARGO_TARGET_DIR=str(ROOT / "target/parity-external")),
+    )
+    assert unsupported.returncode != 0, unsupported.stdout
+    assert "cannot count the imported allocator default" in unsupported.stderr, unsupported.stderr
+    (fixture / "benches/imported.rs").write_text(
+        'use airbug_bench::alloc::TrackingAllocator;\n'
+        '#[global_allocator]\n'
+        'static ALLOCATOR: TrackingAllocator<std::alloc::System> = TrackingAllocator::new(std::alloc::System);\n'
+        '#[airbug_bench::suite(groups = [external_fixture::alloc_async], allocator = &crate::ALLOCATOR)] mod listed {}\n',
+        encoding="utf-8")
+    listed = subprocess.run(
+        ["cargo", "bench", "--manifest-path", str(fixture / "Cargo.toml"), "--bench", "imported", "--offline", "--", "--list"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+        env=dict(environment, AIRBUG_DASHBOARD="0", CARGO_TARGET_DIR=str(ROOT / "target/parity-external")),
+    )
+    assert listed.returncode == 0 and "listed/alloc-async/pending" in listed.stdout, listed.stdout + listed.stderr
+    (fixture / "src/lib.rs").write_text(comparison_library, encoding="utf-8")
+    (fixture / "benches/imported.rs").write_text(comparison_bench, encoding="utf-8")
+    print("cargo bench: an imported allocator default lists shapes it rejects")
     original_bench = (fixture / "benches/imported.rs").read_text(encoding="utf-8")
     (fixture / "benches/imported.rs").write_text(
         '#[airbug_bench::suite(timer = "cpu", overhead = "subtract", samples = 1, iterations = 1, warmup_ms = 0, groups = [external_fixture::shared])] mod imported {}\n'
@@ -912,7 +973,7 @@ with tempfile.TemporaryDirectory(prefix="airbug-external-crate-") as directory:
             env["QUICK_MUST_NOT_RUN"] = "1"
         return subprocess.run(["cargo", "bench", "--manifest-path", str(fixture / "Cargo.toml"), "--bench", "imported", "--offline", "--", *flags], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env)
     preserved_source = (fixture / "benches/imported.rs").read_text(encoding="utf-8")
-    for option in ["allocator = &MISSING_ALLOCATOR", 'setup_thread = "worker"', "input_bytes = |v| v.len() as u64", "input_items = |v| 1", "input_chars = |v| 1", "input_cycles = |v| 1"]:
+    for option in ['setup_thread = "worker"', "input_bytes = |v| v.len() as u64", "input_items = |v| 1", "input_chars = |v| 1", "input_cycles = |v| 1"]:
         (fixture / "benches/imported.rs").write_text(f'#[ab::suite(groups = [external_fixture::cases], {option})] mod rejected {{}}', encoding="utf-8")
         rejected = quick_run("--list")
         assert rejected.returncode != 0, option

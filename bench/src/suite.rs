@@ -63,6 +63,12 @@ impl BatchPolicy {
         }
     }
 }
+/// Batch size an unbatched input registration uses once an allocator default makes it count
+/// allocations: `input_batch` already caps live inputs at 64, so the timed work is unchanged.
+const BATCHED_INPUT: BatchPolicy = BatchPolicy::Iterations(match std::num::NonZeroU64::new(64) {
+    Some(n) => n,
+    None => unreachable!(),
+});
 type Work<'a> = Box<dyn FnMut(u64, crate::timer::Timer) -> Result<Measured> + 'a>;
 
 struct Entry<'a> {
@@ -132,6 +138,7 @@ pub struct Suite<'a> {
     registration_drop: Option<DropPolicy>,
     registration_executor: crate::workloads::ExecutorDefault<'a>,
     registration_batch: Option<BatchPolicy>,
+    registration_allocator: Option<&'a dyn crate::alloc::ThreadPhaseTracker>,
     console_output: ConsoleOutput,
     console_color: crate::ConsoleColor,
     console_format: crate::ConsoleFormat,
@@ -161,6 +168,7 @@ impl<'a> Suite<'a> {
             registration_drop: None,
             registration_executor: Default::default(),
             registration_batch: None,
+            registration_allocator: None,
             console_output: ConsoleOutput::Normal,
             console_color: crate::ConsoleColor::Auto,
             console_format: crate::ConsoleFormat::Table,
@@ -186,6 +194,40 @@ impl<'a> Suite<'a> {
         let previous = self.registration_batch.replace(policy);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| register(self)));
         self.registration_batch = previous;
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+        self
+    }
+    /// Apply an allocation-tracking default while registering imported groups. The tracker
+    /// is an erased `TrackingAllocator`, so the default crosses a crate boundary where the
+    /// allocator type is fixed by the imported group. Cases whose shape cannot count the
+    /// default keep their registration and fail measurement validation instead of silently
+    /// dropping the default, so listing stays printable.
+    pub fn with_allocator_defaults(
+        &mut self,
+        tracker: &'a dyn crate::alloc::ThreadPhaseTracker,
+        register: impl FnOnce(&mut Self),
+    ) -> &mut Self {
+        let start = self.entries.len();
+        let previous = self.registration_allocator.replace(tracker);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| register(self)));
+        self.registration_allocator = previous;
+        for entry in &mut self.entries[start..] {
+            if entry.allocation_sample.is_some()
+                || entry.worker_allocations.is_some()
+                || entry
+                    .case
+                    .contract
+                    .contains_key("threads.registration_error")
+            {
+                continue;
+            }
+            entry.case.contract.insert(
+                "alloc.registration_error".into(),
+                "cannot count the imported allocator default; declare allocator on the case or on its own group, or begin a thread phase inside it".into(),
+            );
+        }
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
         }
@@ -708,8 +750,13 @@ impl<'a> Suite<'a> {
             entry.quick.unwrap_or(self.quick)
         }
     }
-    fn validate_case_quick(&self, entry: &Entry<'_>, test_mode: bool) -> Result<()> {
+    fn validate_case_quick(&self, entry: &Entry<'_>, test_mode: bool, listing: bool) -> Result<()> {
         self.validate_case_threads(entry)?;
+        // A listing has to stay printable: the shape that cannot count an inherited allocator
+        // default is reported when the case would actually be measured.
+        if !listing && let Some(reason) = entry.case.contract.get("alloc.registration_error") {
+            return Err(error(format!("{}: {reason}", entry.case.id)));
+        }
         if let Some(quick) = self.quick_for(entry) {
             quick.validate()?;
             let cold = entry
@@ -733,6 +780,14 @@ impl<'a> Suite<'a> {
         Ok(())
     }
     pub fn bench<O: 'a>(&mut self, name: &str, mut f: impl FnMut() -> O + 'a) -> &mut Self {
+        if let Some(tracker) = self.registration_allocator {
+            return self.bench_loop_tracked(
+                name,
+                "reused closure state; output drop included",
+                tracker,
+                f,
+            );
+        }
         self.register(
             name,
             "reused closure state; output drop included",
@@ -754,33 +809,14 @@ impl<'a> Suite<'a> {
         &mut self,
         name: &str,
         allocator: &'a crate::alloc::TrackingAllocator<A>,
-        mut f: impl FnMut() -> O + 'a,
+        f: impl FnMut() -> O + 'a,
     ) -> &mut Self {
-        let sample = std::rc::Rc::new(std::cell::Cell::new(None));
-        let captured = sample.clone();
-        self.register_fallible(
+        self.bench_loop_tracked(
             name,
             "local allocation-counted loop; output drop included",
-            u64::MAX,
-            Box::new(move |n, timer| {
-                captured.set(None);
-                let phase = allocator.begin_thread_phase()?;
-                let start = timer.start();
-                for _ in 0..n {
-                    black_box(f());
-                }
-                let elapsed = start.elapsed_ns()?;
-                let counts = phase.finish();
-                let elapsed = timer.measured(elapsed, n, Some(&counts))?;
-                if counts.overflowed {
-                    return Err(error("thread allocation counters overflowed"));
-                }
-                captured.set(Some(counts));
-                Ok(elapsed)
-            }),
-        );
-        self.attach_allocation_sample(sample);
-        self
+            allocator,
+            f,
+        )
     }
     /// Count allocator events on the thread polling each future. Executor
     /// creation is lazy and excluded; future creation, polling and output drop
@@ -834,35 +870,21 @@ impl<'a> Suite<'a> {
         &mut self,
         name: &str,
         allocator: &'a crate::alloc::TrackingAllocator<A>,
-        mut setup: impl FnMut() -> I + 'a,
-        mut f: impl FnMut(&mut I) -> O + 'a,
+        setup: impl FnMut() -> I + 'a,
+        f: impl FnMut(&mut I) -> O + 'a,
         drop: DropPolicy,
         batch: BatchPolicy,
     ) -> &mut Self {
-        let sample = std::rc::Rc::new(std::cell::Cell::new(None));
-        let captured = sample.clone();
-        self.register_fallible(
+        self.bench_input_tracked(
             name,
             "fresh input; setup/input drop excluded; allocated batches",
-            u64::MAX,
-            Box::new(move |n, timer| {
-                captured.set(None);
-                let (elapsed, counts) = allocator.measure_input_batch(
-                    timer,
-                    n,
-                    batch.size(n),
-                    &mut setup,
-                    &mut f,
-                    drop,
-                )?;
-                captured.set(Some(counts));
-                Ok(elapsed)
-            }),
-        );
-        self.attach_allocation_sample(sample);
-        self.batch_contract(drop, batch);
-        self.entries.last_mut().unwrap().case.contract.insert("alloc.scope".into(), "current-thread measured batches; setup/input drop and buffers excluded; output drop follows output.drop; peak is maximum batch net growth".into());
-        self
+            allocator,
+            setup,
+            f,
+            drop,
+            batch,
+            false,
+        )
     }
     /// Fresh owned input. Destruction performed by the operation is counted.
     pub fn bench_allocated_batched<A: std::alloc::GlobalAlloc + 'a, I: 'a, O: 'a>(
@@ -874,17 +896,16 @@ impl<'a> Suite<'a> {
         drop: DropPolicy,
         batch: BatchPolicy,
     ) -> &mut Self {
-        self.bench_allocated_batched_ref(
+        self.bench_input_tracked(
             name,
+            "fresh input; setup/input drop excluded; allocated batches",
             allocator,
             move || Some(setup()),
             move |input| f(input.take().expect("fresh owned input")),
             drop,
             batch,
-        );
-        self.owned_input_contract(drop);
-        self.entries.last_mut().unwrap().case.contract.insert("alloc.scope".into(), "current-thread measured batches; setup and buffers excluded; consumed input drop included; output drop follows output.drop; peak is maximum batch net growth".into());
-        self
+            true,
+        )
     }
     /// Async allocation-counted batches. Executor construction, setup and harness
     /// buffers are excluded; future polling is counted on the calling thread.
@@ -914,7 +935,8 @@ impl<'a> Suite<'a> {
             Box::new(move |n, timer| {
                 captured.set(None);
                 let executor = state.get_or_insert_with(&mut executor);
-                let (elapsed, counts) = allocator.measure_input_batch(
+                let (elapsed, counts) = crate::alloc::measure_input_batch(
+                    allocator,
                     timer,
                     n,
                     batch.size(n),
@@ -961,7 +983,8 @@ impl<'a> Suite<'a> {
             Box::new(move |n, timer| {
                 captured.set(None);
                 let executor = state.get_or_insert_with(&mut executor);
-                let (elapsed, counts) = allocator.measure_input_batch(
+                let (elapsed, counts) = crate::alloc::measure_input_batch(
+                    allocator,
                     timer,
                     n,
                     batch.size(n),
@@ -997,6 +1020,94 @@ impl<'a> Suite<'a> {
             entry.case.metrics.push(metric);
         }
     }
+    /// Shared allocation-counting core for plain loop registrations under an inherited allocator
+    /// default. Identical timed work to [`Suite::bench`], plus a thread phase.
+    fn bench_loop_tracked<O: 'a>(
+        &mut self,
+        name: &str,
+        lifecycle: &str,
+        tracker: &'a dyn crate::alloc::ThreadPhaseTracker,
+        mut f: impl FnMut() -> O + 'a,
+    ) -> &mut Self {
+        let sample = std::rc::Rc::new(std::cell::Cell::new(None));
+        let captured = sample.clone();
+        self.register_fallible(
+            name,
+            lifecycle,
+            u64::MAX,
+            Box::new(move |n, timer| {
+                captured.set(None);
+                let phase = tracker.begin_thread_phase_dyn()?;
+                let start = timer.start();
+                for _ in 0..n {
+                    black_box(f());
+                }
+                let elapsed = start.elapsed_ns()?;
+                let counts = phase.finish();
+                let elapsed = timer.measured(elapsed, n, Some(&counts))?;
+                if counts.overflowed {
+                    return Err(error("thread allocation counters overflowed"));
+                }
+                captured.set(Some(counts));
+                Ok(elapsed)
+            }),
+        );
+        self.attach_allocation_sample(sample);
+        self
+    }
+    /// Shared allocation-counting core for plain input registrations under an inherited allocator
+    /// default. Same batches as the untracked registration, so timing is unchanged.
+    #[allow(clippy::too_many_arguments)]
+    fn bench_input_tracked<I: 'a, O: 'a>(
+        &mut self,
+        name: &str,
+        lifecycle: &str,
+        tracker: &'a dyn crate::alloc::ThreadPhaseTracker,
+        mut setup: impl FnMut() -> I + 'a,
+        mut f: impl FnMut(&mut I) -> O + 'a,
+        drop: DropPolicy,
+        batch: BatchPolicy,
+        owned: bool,
+    ) -> &mut Self {
+        let sample = std::rc::Rc::new(std::cell::Cell::new(None));
+        let captured = sample.clone();
+        self.register_fallible(
+            name,
+            lifecycle,
+            u64::MAX,
+            Box::new(move |n, timer| {
+                captured.set(None);
+                let (elapsed, counts) = crate::alloc::measure_input_batch(
+                    tracker,
+                    timer,
+                    n,
+                    batch.size(n),
+                    &mut setup,
+                    &mut f,
+                    drop,
+                )?;
+                captured.set(Some(counts));
+                Ok(elapsed)
+            }),
+        );
+        self.attach_allocation_sample(sample);
+        self.batch_contract(drop, batch);
+        if owned {
+            self.owned_input_contract(drop);
+        }
+        let scope = if owned {
+            "current-thread measured batches; setup and buffers excluded; consumed input drop included; output drop follows output.drop; peak is maximum batch net growth"
+        } else {
+            "current-thread measured batches; setup/input drop and buffers excluded; output drop follows output.drop; peak is maximum batch net growth"
+        };
+        self.entries
+            .last_mut()
+            .unwrap()
+            .case
+            .contract
+            .insert("alloc.scope".into(), scope.into());
+        self
+    }
     /// Fresh input for EVERY operation. Input generation and input Drop are excluded.
     /// Outputs are buffered only when their Drop is excluded; at most 64 per batch.
     /// Heap allocations owned by input/output are controlled by the caller, not byte-capped.
@@ -1007,6 +1118,18 @@ impl<'a> Suite<'a> {
         mut f: impl FnMut(&mut I) -> O + 'a,
         drop: DropPolicy,
     ) -> &mut Self {
+        if let Some(tracker) = self.registration_allocator {
+            return self.bench_input_tracked(
+                name,
+                input_lifecycle(drop),
+                tracker,
+                setup,
+                f,
+                drop,
+                BATCHED_INPUT,
+                false,
+            );
+        }
         self.register(
             name,
             input_lifecycle(drop),
@@ -1024,6 +1147,18 @@ impl<'a> Suite<'a> {
         mut f: impl FnMut(I) -> O + 'a,
         drop: DropPolicy,
     ) -> &mut Self {
+        if let Some(tracker) = self.registration_allocator {
+            return self.bench_input_tracked(
+                name,
+                "fresh owned input; setup excluded; consumed input drop inside operation",
+                tracker,
+                move || Some(setup()),
+                move |input| f(input.take().expect("fresh owned input")),
+                drop,
+                BATCHED_INPUT,
+                true,
+            );
+        }
         self.register(
             name,
             "fresh owned input; setup excluded; consumed input drop inside operation",
@@ -1044,6 +1179,18 @@ impl<'a> Suite<'a> {
         drop: DropPolicy,
         batch: BatchPolicy,
     ) -> &mut Self {
+        if let Some(tracker) = self.registration_allocator {
+            return self.bench_input_tracked(
+                name,
+                "fresh borrowed input; setup/input drop excluded; explicit batch policy",
+                tracker,
+                setup,
+                f,
+                drop,
+                batch,
+                false,
+            );
+        }
         self.register(
             name,
             "fresh borrowed input; setup/input drop excluded; explicit batch policy",
@@ -1071,6 +1218,18 @@ impl<'a> Suite<'a> {
         drop: DropPolicy,
         batch: BatchPolicy,
     ) -> &mut Self {
+        if let Some(tracker) = self.registration_allocator {
+            return self.bench_input_tracked(
+                name,
+                "fresh owned input; setup excluded; consumed input drop inside operation",
+                tracker,
+                move || Some(setup()),
+                move |input| f(input.take().expect("fresh owned input")),
+                drop,
+                batch,
+                true,
+            );
+        }
         self.register(
             name,
             "fresh owned input; setup excluded; consumed input drop inside operation",
@@ -3786,7 +3945,7 @@ impl<'a> Suite<'a> {
             .iter()
             .filter(|e| !e.sampling.disabled(&self.config) && selection.matches(&e.case))
         {
-            self.validate_case_quick(e, test_mode)?;
+            self.validate_case_quick(e, test_mode, false)?;
             e.sampling
                 .for_workers(&self.config, e.operations_per_iteration)
                 .validate(&self.config, e.iteration_cap(&self.config))?;
@@ -5078,7 +5237,7 @@ impl<'a> Suite<'a> {
 
         for index in self.selected_indices(&selection) {
             let entry = &self.entries[index];
-            self.validate_case_quick(entry, test_mode)?;
+            self.validate_case_quick(entry, test_mode, list)?;
             if profile_time.is_some() && self.quick_for(entry).is_some() {
                 return Err(error(
                     "adaptive quick mode cannot combine with timed profiling",

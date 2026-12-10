@@ -8,7 +8,8 @@ use std::sync::atomic::{
     AtomicBool, AtomicU64,
     Ordering::{Relaxed, SeqCst},
 };
-pub use thread::{ThreadPhase, ThreadStats};
+pub(crate) use thread::measure_input_batch;
+pub use thread::{ErasedThreadPhase, ThreadPhase, ThreadPhaseTracker, ThreadStats};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub allocations: u64,

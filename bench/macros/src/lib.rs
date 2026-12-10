@@ -1655,7 +1655,6 @@ impl Options {
             return Ok(());
         }
         let unsupported: Vec<_> = [
-            ("allocator", self.allocator.is_some()),
             ("setup_thread", self.setup_thread.is_some()),
             ("input_bytes", self.input_bytes.is_some()),
             ("input_items", self.input_items.is_some()),
@@ -1857,6 +1856,11 @@ fn register_module(module: &mut syn::ItemMod, inherited: &Options) -> syn::Resul
             } else {
                 registration
             };
+            let registration = if let Some(allocator) = &inherited.allocator {
+                quote! { suite.with_allocator_defaults(#allocator, |suite| { #registration }); }
+            } else {
+                registration
+            };
             let registration = if let Some(drop) = &inherited.drop_output {
                 let policy = if drop.value() == "outside" {
                     quote!(#runtime::DropPolicy::OutsideTiming)
@@ -2044,7 +2048,6 @@ mod imported_default_tests {
     #[test]
     fn unsupported_imported_defaults_are_never_silently_discarded() {
         for option in [
-            "allocator = &ALLOCATOR",
             "setup_thread = \"worker\"",
             "input_bytes = |v| v.len() as u64",
             "input_items = |v| 1",
@@ -2069,7 +2072,10 @@ mod imported_default_tests {
                     .is_ok()
             );
         }
-        let supported = syn::parse_str::<Options>("groups = [external], samples = 3, bytes = 0, ignore = false, summary_scale = \"linear\"").unwrap();
+        let supported = syn::parse_str::<Options>(
+            "groups = [external], samples = 3, bytes = 0, ignore = false, summary_scale = \"linear\", allocator = &ALLOCATOR",
+        )
+        .unwrap();
         assert!(
             supported
                 .validate_imported_defaults(&syn::parse_quote!(group))

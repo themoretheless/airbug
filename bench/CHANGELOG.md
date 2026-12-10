@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Allocation accounting crosses crate boundaries: `allocator` is now an inheritable default for
+  imported groups. The importing suite/group hands its `TrackingAllocator` over as the object-safe
+  `ThreadPhaseTracker`, and `Suite::with_allocator_defaults` applies it while the imported cases
+  register, so plain synchronous `#[bench]` cases — with setup, fresh inputs, both drop policies and
+  explicit or default batching — record the full `alloc.*` metric set without repeating the argument
+  in every group. An explicit `allocator` on the imported group or case still wins. Cases whose shape
+  cannot count an inherited default (async, `threads`, custom timing) keep their registration and fail
+  validation with the `alloc.registration_error` contract, so `--list` and the rest of the binary work.
+  `setup_thread` stays importer-rejected.
+- Reports: the process number in a merged multi-process case label is no longer offset to the cell
+  index, so labels match the `process` field of the observations they carry.
+- Reports: SVG lane labels are measured per glyph, so CJK and other full-width scripts stay inside the
+  chart gutter instead of overflowing the canvas (`viz::label_width`, `viz::elide_to_width`).
+- `airbug-hub`: cell directories of a bench session sort by their leading index, so `2-…` precedes
+  `10-…` in the run page and in `rundetail` output.
+- `airbug-dashboard`: `Dashboard::shutdown` reports the first failure instead of discarding it after a
+  failed flush, and the accessors document that a disabled guard returns built-in defaults.
+- CI: `bench/scripts/test-multi-repo-session.py` runs as its own step, so bench projects from separate
+  repositories stay covered by the workspace gates.
+
 ## 0.12.1
 
 - Dependency refresh: `serde_json` 1.0.157 replaces the affected 1.0.154 (RUSTSEC-2026-0649, -0650, -0659); the workspace lockfile pins the non-yanked `serde` 1.0.230.

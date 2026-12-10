@@ -2321,3 +2321,135 @@ fn worker_local_setup_uses_inherited_or_runtime_threads_without_send_inputs() {
         }
     }
 }
+
+#[airbug_bench::group(name = "imported-shapes", samples = 1, iterations = 3, warmup_ms = 0)]
+mod allocator_default_child {
+    #[bench]
+    fn loop_case() -> Vec<u8> {
+        vec![std::hint::black_box(7); std::hint::black_box(32)]
+    }
+    #[bench(args = [16usize, 48])]
+    fn sized(size: usize) -> Vec<u8> {
+        vec![0; std::hint::black_box(size)]
+    }
+    #[bench(drop_output = "outside")]
+    fn buffered() -> Vec<u8> {
+        vec![std::hint::black_box(3); std::hint::black_box(32)]
+    }
+}
+
+#[airbug_bench::group(groups = [crate::allocator_default_child], allocator = &crate::ALLOCATOR, samples = 1, iterations = 3, warmup_ms = 0)]
+mod allocator_default_parent {}
+
+#[airbug_bench::group(name = "own-allocator", samples = 1, iterations = 2, warmup_ms = 0, allocator = &crate::ALLOCATOR)]
+mod explicit_allocator_child {
+    #[bench]
+    fn counted() -> Vec<u8> {
+        vec![std::hint::black_box(9); std::hint::black_box(16)]
+    }
+}
+
+/// Declared as the imported default but never installed as the global allocator, so it sees no events.
+static FOREIGN: TrackingAllocator<System> = TrackingAllocator::new(System);
+
+#[airbug_bench::group(groups = [crate::explicit_allocator_child], allocator = &crate::FOREIGN, samples = 1, iterations = 2, warmup_ms = 0)]
+mod explicit_allocator_parent {}
+
+#[airbug_bench::group(name = "async-shapes", samples = 1, iterations = 2, warmup_ms = 0)]
+mod allocator_async_child {
+    #[bench]
+    async fn pending() -> Vec<u8> {
+        vec![std::hint::black_box(5); std::hint::black_box(16)]
+    }
+}
+
+#[airbug_bench::group(groups = [crate::allocator_async_child], allocator = &crate::ALLOCATOR, samples = 1, iterations = 2, warmup_ms = 0)]
+mod allocator_async_parent {}
+
+#[test]
+fn imported_allocator_default_counts_plain_sync_shapes() {
+    let mut suite = Suite::new("imported-alloc");
+    allocator_default_parent::__airbug_register_group(&mut suite);
+    assert_eq!(
+        suite.list(""),
+        [
+            "imported-alloc/imported-shapes/loop_case",
+            "imported-alloc/imported-shapes/sized/16",
+            "imported-alloc/imported-shapes/sized/48",
+            "imported-alloc/imported-shapes/buffered",
+        ]
+    );
+    let run = suite.run("").unwrap();
+    for case in &run.cases {
+        assert!(case.metrics.len() == 14, "{}", case.id);
+        assert!(
+            case.contract.contains_key("alloc.scope"),
+            "{} lost the allocator contract: {:?}",
+            case.id,
+            case.contract
+        );
+    }
+    let value = |case: &str, metric| {
+        run.observations
+            .iter()
+            .find(|o| o.case == case && o.metric == metric)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {case} {metric}: {:?}",
+                    run.observations
+                        .iter()
+                        .filter(|o| o.case == case)
+                        .map(|o| (o.metric.clone(), o.value.clone()))
+                        .collect::<Vec<_>>()
+                )
+            })
+            .value
+            .as_deref()
+            .unwrap()
+            .to_owned()
+    };
+    let loop_case = "imported-alloc/imported-shapes/loop_case";
+    assert_eq!(value(loop_case, "alloc.count"), "3");
+    assert_eq!(value(loop_case, "alloc.bytes"), "96");
+    assert_eq!(value(loop_case, "alloc.dealloc_count"), "3");
+    let sized = "imported-alloc/imported-shapes/sized/16";
+    assert_eq!(value(sized, "alloc.count"), "3");
+    assert_eq!(value(sized, "alloc.bytes"), "48");
+    let buffered = "imported-alloc/imported-shapes/buffered";
+    assert_eq!(value(buffered, "alloc.count"), "3");
+    assert_eq!(value(buffered, "alloc.bytes"), "96");
+    assert_eq!(value(buffered, "alloc.dealloc_count"), "0");
+    let buffered_case = run.cases.iter().find(|c| c.id == buffered).unwrap();
+    assert_eq!(buffered_case.contract["output.drop"], "outside");
+    assert_eq!(buffered_case.contract["batch.policy"], "Iterations(64)");
+}
+
+#[test]
+fn explicit_case_allocator_beats_the_imported_allocator_default() {
+    let mut suite = Suite::new("explicit-alloc");
+    explicit_allocator_parent::__airbug_register_group(&mut suite);
+    let run = suite.run("").unwrap();
+    let row = run
+        .observations
+        .iter()
+        .find(|o| o.metric == "alloc.bytes")
+        .unwrap();
+    assert_eq!(row.value.as_deref(), Some("32"));
+}
+
+#[test]
+fn imported_allocator_default_names_cases_it_cannot_count() {
+    let mut suite = Suite::new("async-alloc");
+    allocator_async_parent::__airbug_register_group(&mut suite);
+    let listed = suite.list("");
+    assert_eq!(listed, ["async-alloc/async-shapes/pending"]);
+    let error = suite.run("").unwrap_err().to_string();
+    assert!(
+        error.contains("cannot count the imported allocator default"),
+        "{error}"
+    );
+    assert!(
+        error.contains("async-alloc/async-shapes/pending"),
+        "{error}"
+    );
+}

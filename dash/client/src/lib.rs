@@ -350,17 +350,20 @@ impl DashboardGuard {
         self.tracing_installed
     }
 
-    /// Hub base URL this guard points at.
+    /// Hub base URL this guard points at. A disabled guard reports the built-in default, not
+    /// `AIRBUG_HUB`, because the disabled path resolves nothing.
     pub fn hub_url(&self) -> &str {
         &self.resolved.hub
     }
 
-    /// OTLP/HTTP endpoint this guard points at.
+    /// OTLP/HTTP endpoint this guard points at. A disabled guard reports the built-in default, not
+    /// `OTEL_EXPORTER_OTLP_ENDPOINT`.
     pub fn otlp_endpoint(&self) -> &str {
         &self.resolved.otlp_endpoint
     }
 
-    /// Base endpoint for [`airbug_otel::export_profiles_http`].
+    /// Base endpoint for [`airbug_otel::export_profiles_http`]. A disabled guard reports the
+    /// built-in default.
     ///
     /// The exporter appends `/v1development/profiles` itself.
     pub fn profiles_endpoint(&self) -> &str {
@@ -376,15 +379,20 @@ impl DashboardGuard {
     }
 
     /// Flush error events and shut the telemetry providers down without
-    /// waiting for the guard to drop.
+    /// waiting for the guard to drop. Both are attempted; the first failure is returned.
     pub fn shutdown(mut self) -> Result<(), DashboardError> {
-        if let Some(errors) = self.errors.take() {
-            let _ = errors.flush_timeout(Duration::from_secs(2));
+        let mut failed: Option<DashboardError> = None;
+        if let Some(errors) = self.errors.take()
+            && let Err(error) = errors.flush_timeout(Duration::from_secs(2))
+        {
+            failed = Some(error.into());
         }
-        if let Some(telemetry) = self.telemetry.take() {
-            telemetry.shutdown()?;
+        if let Some(telemetry) = self.telemetry.take()
+            && let Err(error) = telemetry.shutdown()
+        {
+            let _ = failed.get_or_insert(error.into());
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 

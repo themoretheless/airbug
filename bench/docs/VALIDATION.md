@@ -200,3 +200,23 @@ hairlines. The documented knob already resolves it: `Suite::summary_scale`/`summ
 shape readable. Clipping the default domain to robust percentiles would change what the figure means in
 every report, so that is left to the owner. `test-report-navigation.cjs` cannot see any of this, because
 it drives the shipped script through a DOM test double rather than a browser.
+
+## Terminal acceptance of console reports — 2026-12-10
+
+`bench/scripts/terminal-acceptance.py <out.html> <executable>` is a manual tool, not a CI gate: it runs a
+built direct harness in a real PTY at 80 and 120 columns in every console mode and returns the rows it
+measured plus a rendered page with the colours, so a person can look at the output instead of trusting a
+diff. Measured with `target/release/examples/sort --no-history --samples 3 --warmup-ms 0 --resamples 32`:
+`list-tree` fits both widths (16 characters at most); `quiet` needs 89–90 columns for one data row and
+overflows at 80; `tree` rows reach 145 columns — `USABILITY.md` documents that the tree caps its
+*indentation* to about a third of the width while keeping names and values complete, so those rows are
+the intended tradeoff, not a regression; the summary prose is what genuinely exceeds a terminal:
+outlier/classification notes reach 236 characters and 12–24 lines of it spill at 80 columns.
+Wrapping report prose to the terminal width was not done here because the same note text feeds Markdown
+and HTML, where the browser reflows it already, and a hard break would land in those documents too.
+Adding a green CI step that encodes the current over-width counts would assert nothing, so the script stays
+an eyeball tool until the wrapping decision is taken.
+
+`bench/scripts/visual-acceptance.cjs` needs Playwright with Chromium and is run by hand for the browser
+evidence above. `bench/scripts/browser-driver.cjs` is a measurement entry point (see `MEASUREMENT.md`), not
+a check: it needs the same browser, and the repository has no browser job, so nothing in CI drives it.

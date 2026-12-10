@@ -315,6 +315,14 @@ pub const REVEAL_CSS: &str = concat!(
 /// sizing and column clipping agree on how much text fits.
 const MONO_EM: f64 = 0.6;
 
+/// Rendered width of a label in the monospace font at `size` px: Latin glyphs take [`MONO_EM`] em,
+/// wide scripts (Cyrillic, CJK) a full em, matching what [`Plot::legend_wrapped`] budgets per glyph.
+pub(crate) fn label_width(text: &str, size: f64) -> f64 {
+    text.chars()
+        .map(|c| size * if c.is_ascii() { MONO_EM } else { 1.0 })
+        .sum()
+}
+
 /// Canvas with axes, grid, bands and marks. Primitives accumulate SVG; [`Plot::figure`] renders it.
 pub struct Plot {
     title: String,
@@ -673,10 +681,10 @@ impl Plot {
             zero - (zero - x).max(1.)
         };
         let thickness = (lane * 0.55).clamp(2., 18.);
-        let (x, fits) = self.lane_edge(11.);
+        let x = self.lane_edge();
         // Same rule as [`Plot::lane_label`]: text starting left of the viewBox is not painted, so an
         // over-long row loses its middle, never its head or its tail; the full label stays on hover.
-        let (short, _) = elide_middle(label, fits);
+        let (short, _) = elide_to_width(label, 11., x);
         self.marks.push(format!(
             "<g><title>{}</title><path d=\"M{zero:.2} {y:.2}L{end:.2} {y:.2}\" pathLength=\"100\" class=\"dv\" fill=\"none\" stroke=\"{}\" stroke-width=\"{thickness:.2}\"/>{}</g>",
             esc(label),
@@ -695,10 +703,11 @@ impl Plot {
         minimum: f64,
         max_share: f64,
     ) -> f64 {
-        let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f64;
-        (longest * size * MONO_EM + 12.)
-            .max(minimum)
-            .min(width * max_share)
+        let longest = labels
+            .iter()
+            .map(|l| label_width(l, size))
+            .fold(0., f64::max);
+        (longest + 12.).max(minimum).min(width * max_share)
     }
 
     /// Lane name in the left gutter, right-aligned at the plot edge.
@@ -708,8 +717,8 @@ impl Plot {
     /// row, and neither survives a head or tail cut — with the full label kept on hover.
     pub fn lane_label(&mut self, row: f64, text: &str, size: f64) -> &mut Self {
         let Some(y) = self.ypx(row) else { return self };
-        let (x, fits) = self.lane_edge(size);
-        let (short, elided) = elide_middle(text, fits);
+        let x = self.lane_edge();
+        let (short, elided) = elide_to_width(text, size, x);
         let label = self.text(x, y + 4., &short, "end", size);
         self.marks.push(if elided {
             format!("<g><title>{}</title>{label}</g>", esc(text))
@@ -719,14 +728,11 @@ impl Plot {
         self
     }
 
-    /// Where a right-aligned lane label ends, and how many glyphs of `size` fit back from there.
-    /// Both [`Plot::bar`] and [`Plot::lane_label`] draw such a label, so they must agree on the
-    /// width budget: the gutter is already capped by [`Plot::lane_gutter`], and the text starts at
-    /// `x - glyphs * size * MONO_EM`, which may not go negative.
-    fn lane_edge(&self, size: f64) -> (f64, usize) {
-        let x = (self.left - 6.).max(0.);
-        let fits = ((x / (size * MONO_EM)).floor() as usize).clamp(1, 90);
-        (x, fits)
+    /// Width available to a right-aligned lane label, ending at the plot edge. Both [`Plot::bar`] and
+    /// [`Plot::lane_label`] draw such a label, so they must agree on the budget: the gutter is already
+    /// capped by [`Plot::lane_gutter`], and text starting left of the viewBox is never painted.
+    fn lane_edge(&self) -> f64 {
+        (self.left - 6.).max(0.)
     }
 
     /// Text under a lane on the x axis, for categorical series that the axis itself does not label.
@@ -944,6 +950,23 @@ fn elide_middle(text: &str, chars: usize) -> (String, bool) {
     out.push('…');
     out.extend(text.chars().skip(count - tail));
     (out, true)
+}
+
+/// Shorten a label from the middle until [`label_width`] fits `px`. Only the middle is dropped: a
+/// row is told apart by its head and its tail, and text starting left of the viewBox is never painted.
+fn elide_to_width(text: &str, size: f64, px: f64) -> (String, bool) {
+    if label_width(text, size) <= px {
+        return (text.to_string(), false);
+    }
+    let mut chars = text.chars().count();
+    while chars > 1 {
+        chars -= 1;
+        let (short, _) = elide_middle(text, chars);
+        if label_width(&short, size) <= px {
+            return (short, true);
+        }
+    }
+    (elide_middle(text, 1).0, true)
 }
 
 /// Report and live diagrams composed from [`Plot`] primitives.
@@ -2118,9 +2141,8 @@ mod tests {
             gutter > 250.,
             "the plot edge must move out for the longest row: {gutter}"
         );
-        let fits = (((gutter - 6.) / (11. * MONO_EM)).floor() as usize).clamp(1, 90);
-        let (short, elided) = elide_middle(&long, fits);
-        assert!(elided, "{long} is longer than {fits} characters");
+        let (short, elided) = elide_to_width(&long, 11., gutter - 6.);
+        assert!(elided, "{long} is wider than the {gutter} gutter");
         assert!(
             svg.contains(&short),
             "the drawn label should be the middle-elided row name: {short}"
@@ -2129,6 +2151,28 @@ mod tests {
         assert!(
             svg.contains(&format!("<g><title>{long}</title>")),
             "the full label must stay on hover"
+        );
+    }
+
+    /// Cyrillic and CJK glyphs take a full em, so a name that fits when counted in ASCII must still
+    /// be shortened by its rendered width; otherwise the label starts left of the viewBox again.
+    #[test]
+    fn bar_rows_measure_wide_scripts_at_a_full_em() {
+        let long = "кэш-бенчмарк/куча-аллокаций-разбросанная-разбросанная".to_string();
+        assert!(label_width(&long, 11.) > long.chars().count() as f64 * 11. * MONO_EM);
+        let rows = vec![(long.clone(), 20., Decision::Regression)];
+        let svg = charts::bars("Deltas", &rows, "%", "note");
+        let gutter = Plot::lane_gutter(std::slice::from_ref(&long), 11., 720., 250., 0.45);
+        let (short, elided) = elide_to_width(&long, 11., gutter - 6.);
+        assert!(elided, "{long} is wider than the {gutter} gutter");
+        assert!(label_width(&short, 11.) <= gutter - 6., "{short} overflows");
+        assert!(
+            svg.contains(&short),
+            "the drawn label is the elided name: {short}"
+        );
+        assert!(
+            svg.contains(&format!("<g><title>{long}</title>")),
+            "the full name must stay on hover"
         );
     }
 

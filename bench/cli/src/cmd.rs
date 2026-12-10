@@ -494,7 +494,7 @@ pub(crate) fn execute() -> Result<i32> {
             let (out, reg) =
                 crate::hub::resolve_output(hub.as_deref(), out_arg, &title, Some(&title))?;
             let mut plan = if let Some(p) = plan {
-                serde_json::from_reader(std::fs::File::open(p)?)?
+                serde_json::from_slice(&std::fs::read(p)?)?
             } else {
                 let p = program.ok_or_else(|| error("provide --plan or --program"))?;
                 let program = |p| runner::Program {

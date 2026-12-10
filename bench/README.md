@@ -985,7 +985,9 @@ mod benches {
 ```
 
 `allocator` can be a group default and supports plain sync/async functions with
-runtime/type/const arguments. Supply a reference to the installed allocator.
+runtime/type/const arguments. Supply a reference to the installed allocator. As a suite
+or parent-group default it also reaches plain synchronous cases of imported groups; the
+shapes that stay rejected are listed with the imported-group inheritance rules below.
 Setup, input counters, explicit batching and both output drop policies compose
 with allocation accounting for local sync/async functions. Without an explicit
 batch policy, setup or deferred output uses batches of at most 64 operations.
@@ -1129,8 +1131,14 @@ factory is lazy, and threaded cases construct their executors on the worker
 threads. The factory must be shareable across threads; the executor it
 constructs can be thread-local.
 
-Declare allocator and setup-thread defaults and dynamic input counters inside
-the imported group. The macro rejects these defaults on the importer.
+An `allocator` default on the importing suite/group is inherited by plain synchronous
+cases of imported groups, including across crate boundaries; `Suite::with_allocator_defaults`
+is the manual-registration equivalent. The importer hands its allocator over as an erased
+thread-phase tracker, so each inherited case registers through the allocated entry point.
+An explicit `allocator` on the imported group or case wins. Shapes that cannot count the
+inherited default (async, `threads`, custom timing) keep their registration and fail
+validation with `alloc.registration_error`, so listing still works. Declare `setup_thread`
+defaults inside the imported group; the macro rejects them on the importer.
 Threads cross imported groups for ordinary and setup-based sync/async cases,
 subject to the input-transfer rules above.
 

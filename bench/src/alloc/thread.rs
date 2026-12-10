@@ -153,6 +153,64 @@ impl<A> Drop for ThreadPhase<'_, A> {
         }
     }
 }
+/// Object-safe view of a [`TrackingAllocator`] phase counter. A suite default
+/// reaches imported groups as a value, so the allocator type parameter must be
+/// erased before it crosses a crate boundary.
+pub trait ThreadPhaseTracker {
+    /// Begin an isolated current-thread phase, see [`TrackingAllocator::begin_thread_phase`].
+    fn begin_thread_phase_dyn(&self) -> crate::Result<ErasedThreadPhase>;
+}
+/// A thread-bound guard of a [`ThreadPhaseTracker`]. Dropping it disables tracking,
+/// including on unwind.
+pub struct ErasedThreadPhase {
+    owner: usize,
+    finished: bool,
+    not_send: PhantomData<Rc<()>>,
+}
+impl ErasedThreadPhase {
+    pub fn finish(mut self) -> ThreadStats {
+        let active = ACTIVE
+            .with(|cell| cell.take())
+            .expect("active thread phase");
+        debug_assert_eq!(active.owner, self.owner);
+        self.finished = true;
+        active.stats
+    }
+}
+impl Drop for ErasedThreadPhase {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = ACTIVE.try_with(|cell| cell.set(None));
+        }
+    }
+}
+impl<A: std::alloc::GlobalAlloc> ThreadPhaseTracker for TrackingAllocator<A> {
+    fn begin_thread_phase_dyn(&self) -> crate::Result<ErasedThreadPhase> {
+        let owner = self as *const Self as usize;
+        let started = ACTIVE
+            .try_with(|cell| {
+                if cell.get().is_some() {
+                    return false;
+                }
+                cell.set(Some(Active {
+                    owner,
+                    stats: ThreadStats::default(),
+                }));
+                true
+            })
+            .unwrap_or(false);
+        if !started {
+            return Err(crate::error(
+                "thread allocation phase already active or TLS unavailable",
+            ));
+        }
+        Ok(ErasedThreadPhase {
+            owner,
+            finished: false,
+            not_send: PhantomData,
+        })
+    }
+}
 
 impl ThreadStats {
     pub(crate) const METRICS: [(&'static str, &'static str, &'static str); 13] = [
@@ -226,48 +284,46 @@ impl ThreadStats {
         self.overflowed |= other.overflowed;
     }
 }
-impl<A> TrackingAllocator<A> {
-    pub(crate) fn measure_input_batch<I, O>(
-        &self,
-        timer: crate::timer::Timer,
-        n: u64,
-        batch_size: u64,
-        setup: &mut impl FnMut() -> I,
-        operation: &mut impl FnMut(&mut I) -> O,
-        policy: crate::DropPolicy,
-    ) -> crate::Result<(crate::timing::Measured, ThreadStats)> {
-        use std::hint::black_box;
-        let mut remaining = n;
-        let mut duration = crate::timing::Measured::default();
-        let mut counts = ThreadStats::default();
-        while remaining > 0 {
-            let size = remaining.min(batch_size);
-            let mut inputs: Vec<_> = (0..size).map(|_| setup()).collect();
-            let mut outputs =
-                Vec::with_capacity(if matches!(policy, crate::DropPolicy::OutsideTiming) {
-                    size as usize
-                } else {
-                    0
-                });
-            let phase = self.begin_thread_phase()?;
-            let start = timer.start();
-            for input in &mut inputs {
-                let output = black_box(operation(black_box(input)));
-                match policy {
-                    crate::DropPolicy::InsideTiming => drop(output),
-                    crate::DropPolicy::OutsideTiming => outputs.push(output),
-                }
+pub(crate) fn measure_input_batch<I, O>(
+    tracker: &dyn ThreadPhaseTracker,
+    timer: crate::timer::Timer,
+    n: u64,
+    batch_size: u64,
+    setup: &mut impl FnMut() -> I,
+    operation: &mut impl FnMut(&mut I) -> O,
+    policy: crate::DropPolicy,
+) -> crate::Result<(crate::timing::Measured, ThreadStats)> {
+    use std::hint::black_box;
+    let mut remaining = n;
+    let mut duration = crate::timing::Measured::default();
+    let mut counts = ThreadStats::default();
+    while remaining > 0 {
+        let size = remaining.min(batch_size);
+        let mut inputs: Vec<_> = (0..size).map(|_| setup()).collect();
+        let mut outputs =
+            Vec::with_capacity(if matches!(policy, crate::DropPolicy::OutsideTiming) {
+                size as usize
+            } else {
+                0
+            });
+        let phase = tracker.begin_thread_phase_dyn()?;
+        let start = timer.start();
+        for input in &mut inputs {
+            let output = black_box(operation(black_box(input)));
+            match policy {
+                crate::DropPolicy::InsideTiming => drop(output),
+                crate::DropPolicy::OutsideTiming => outputs.push(output),
             }
-            let raw = start.elapsed_ns()?;
-            let stats = phase.finish();
-            duration = duration.add(timer.measured(raw, size, Some(&stats))?)?;
-            counts.append_batch(stats);
-            black_box(&outputs);
-            remaining -= size;
         }
-        if counts.overflowed {
-            return Err(crate::error("allocation batch counters overflowed"));
-        }
-        Ok((duration, counts))
+        let raw = start.elapsed_ns()?;
+        let stats = phase.finish();
+        duration = duration.add(timer.measured(raw, size, Some(&stats))?)?;
+        counts.append_batch(stats);
+        black_box(&outputs);
+        remaining -= size;
     }
+    if counts.overflowed {
+        return Err(crate::error("allocation batch counters overflowed"));
+    }
+    Ok((duration, counts))
 }

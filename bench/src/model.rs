@@ -553,7 +553,10 @@ impl Run {
         } else {
             p.to_owned()
         };
-        let r: Self = serde_json::from_reader(std::fs::File::open(p)?)?;
+        // One read for the whole file: `serde_json::from_reader` on a `File` asks the
+        // kernel for a byte at a time, which costs a syscall per byte on a run of
+        // hundreds of kilobytes.
+        let r: Self = serde_json::from_slice(&fs::read(p)?)?;
         r.validate()?;
         Ok(r)
     }

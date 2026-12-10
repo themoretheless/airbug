@@ -81,6 +81,10 @@ otherwise `DashboardGuard::tracing_installed` reports `false`.
 
 The hub must be an `http://` URL: it is a local-only developer tool.
 
+With the mode off (`AIRBUG_DASHBOARD=0`, or `enabled(false)`), none of these are
+resolved, so `DashboardGuard::hub_url`, `otlp_endpoint` and `profiles_endpoint`
+report the built-in defaults.
+
 ## Where to look in the hub
 
 | Signal | Page |

@@ -629,7 +629,6 @@ fn fit_impl(samples: &[Sample], config: &Config, capture: bool) -> Result<(Fit, 
     let standard_error =
         (distribution.len() > 1).then(|| crate::bootstrap::deviation(&distribution, average));
     let raw = capture.then(|| distribution.clone());
-    distribution.sort_by(f64::total_cmp);
     let tail = (1.0 - config.confidence_level) / 2.0;
     let rescale = |value: f64| {
         let result = value * yscale / xscale;
@@ -648,10 +647,10 @@ fn fit_impl(samples: &[Sample], config: &Config, capture: bool) -> Result<(Fit, 
             "regression distribution exceeds finite numeric range",
         ));
     }
-    let bounds = [
-        crate::bootstrap::quantile(&distribution, tail),
-        crate::bootstrap::quantile(&distribution, 1.0 - tail),
-    ];
+    let bounds = {
+        let (lower, upper) = crate::bootstrap::percentile_bounds(&mut distribution, tail);
+        [lower, upper]
+    };
     let r_squared_at_slope_bounds = goodness(bounds[0])
         .zip(goodness(bounds[1]))
         .map(|(low, high)| [low, high]);

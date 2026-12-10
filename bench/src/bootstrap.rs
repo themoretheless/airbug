@@ -116,7 +116,7 @@ pub fn describe(values: &[f64]) -> Result<Summary> {
     let [mean, median, sd, mad] = if values.len() == 1 {
         [normalized[0], normalized[0], 0.0, 0.0]
     } else {
-        statistics(&mut normalized)
+        statistics(&mut normalized, &mut Vec::with_capacity(values.len()))
     };
     let points = [mean * scale, median * scale, sd * scale, mad * scale];
     if points.iter().any(|v| !v.is_finite()) {
@@ -139,18 +139,77 @@ pub(crate) fn quantile(sorted: &[f64], probability: f64) -> f64 {
     let fraction = position - lower as f64;
     sorted[lower] * (1.0 - fraction) + sorted[position.ceil() as usize] * fraction
 }
+
+/// Value at `index` and the order statistic after it, selected in place. When the
+/// interpolation weight is zero the next statistic repeats the value, so the caller's
+/// arithmetic stays identical to [`quantile`].
+fn order_pair(values: &mut [f64], index: usize, fraction: f64) -> (f64, f64) {
+    let (_, value, tail) = values.select_nth_unstable_by(index, f64::total_cmp);
+    let value = *value;
+    if fraction == 0.0 {
+        return (value, value);
+    }
+    let next = tail.iter().copied().min_by(f64::total_cmp).unwrap_or(value);
+    (value, next)
+}
+
+/// Interpolated percentile bounds of an unordered bootstrap distribution. An interval
+/// needs only the order statistics at the two quantile positions, so selecting them is
+/// linear where ordering every draw is not; small samples keep the plain sort because
+/// selection overhead does not amortize there.
+pub(crate) fn percentile_bounds(values: &mut [f64], tail: f64) -> (f64, f64) {
+    let length = values.len();
+    if length < 64 {
+        values.sort_unstable_by(f64::total_cmp);
+        return (quantile(values, tail), quantile(values, 1.0 - tail));
+    }
+    let position = |probability: f64| {
+        let position = probability * (length - 1) as f64;
+        let lower = position.floor() as usize;
+        (lower, position - lower as f64)
+    };
+    let (low_index, low_fraction) = position(tail);
+    let (high_index, high_fraction) = position(1.0 - tail);
+    let (low, low_next) = order_pair(values, low_index, low_fraction);
+    // The upper quantile sits above the lower one, so its selection continues in the
+    // suffix the first partition already separated.
+    let (high, high_next) = if high_index > low_index {
+        order_pair(
+            &mut values[low_index + 1..],
+            high_index - low_index - 1,
+            high_fraction,
+        )
+    } else {
+        (low, low_next)
+    };
+    (
+        low * (1.0 - low_fraction) + low_next * low_fraction,
+        high * (1.0 - high_fraction) + high_next * high_fraction,
+    )
+}
+
 pub(crate) fn deviation(values: &[f64], mean: f64) -> f64 {
     (values.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (values.len() - 1) as f64).sqrt()
 }
-fn statistics(values: &mut [f64]) -> [f64; 4] {
+/// Interpolated median of an unordered sample: the same order statistics and arithmetic
+/// as `quantile(values, 0.5)` once ordered, selected in place.
+fn median(values: &mut [f64]) -> f64 {
+    let position = 0.5 * (values.len() - 1) as f64;
+    let lower = position.floor() as usize;
+    let fraction = position - lower as f64;
+    let (value, next) = order_pair(values, lower, fraction);
+    value * (1.0 - fraction) + next * fraction
+}
+
+fn statistics(values: &mut [f64], differences: &mut Vec<f64>) -> [f64; 4] {
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     let sd = deviation(values, mean);
-    values.sort_by(f64::total_cmp);
-    let median = quantile(values, 0.5);
-    let mut differences: Vec<_> = values.iter().map(|x| (x - median).abs()).collect();
-    differences.sort_by(f64::total_cmp);
-    [mean, median, sd, quantile(&differences, 0.5) * 1.4826]
+    let center = median(values);
+    differences.clear();
+    differences.extend(values.iter().map(|x| (x - center).abs()));
+    [mean, center, sd, median(differences) * 1.4826]
 }
+
 pub(crate) fn draw_index(rng: &mut Seeded, length: usize) -> usize {
     let n = length as u64;
     let threshold = n.wrapping_neg() % n;
@@ -161,7 +220,6 @@ pub(crate) fn draw_index(rng: &mut Seeded, length: usize) -> usize {
         }
     }
 }
-
 /// Bootstrap draws in original units, aligned by resample index.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Distributions {
@@ -211,7 +269,11 @@ fn estimate_impl(
         .fold(0.0, f64::max)
         .max(f64::MIN_POSITIVE);
     let normalized: Vec<_> = values.iter().map(|v| v / scale).collect();
-    let points = statistics(&mut normalized.clone());
+    let mut scratch = Vec::with_capacity(values.len());
+    let points = {
+        let mut observed = normalized.clone();
+        statistics(&mut observed, &mut scratch)
+    };
     let mut distributions: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::new());
     for distribution in &mut distributions {
         *distribution = resample_buffer(config.resamples)?;
@@ -224,7 +286,10 @@ fn estimate_impl(
             for value in &mut sample {
                 *value = normalized[draw_index(&mut rng, values.len())];
             }
-            for (distribution, statistic) in distributions.iter_mut().zip(statistics(&mut sample)) {
+            for (distribution, statistic) in distributions
+                .iter_mut()
+                .zip(statistics(&mut sample, &mut scratch))
+            {
                 distribution.push(statistic);
             }
         }
@@ -237,11 +302,12 @@ fn estimate_impl(
             |count, mut rng| {
                 let mut rows = resample_buffer(count)?;
                 let mut sample = vec![0.0; values.len()];
+                let mut scratch = Vec::with_capacity(values.len());
                 for _ in 0..count {
                     for value in &mut sample {
                         *value = normalized[draw_index(&mut rng, values.len())];
                     }
-                    rows.push(statistics(&mut sample));
+                    rows.push(statistics(&mut sample, &mut scratch));
                 }
                 Ok(rows)
             },
@@ -284,11 +350,11 @@ fn estimate_impl(
         let mean = distribution.iter().sum::<f64>() / distribution.len() as f64;
         let standard_error =
             (distribution.len() > 1).then(|| deviation(&distribution, mean) * scale);
-        distribution.sort_by(f64::total_cmp);
+        let (lower, upper) = percentile_bounds(&mut distribution, tail);
         let estimate = Estimate {
             point: point * scale,
-            lower: quantile(&distribution, tail) * scale,
-            upper: quantile(&distribution, 1.0 - tail) * scale,
+            lower: lower * scale,
+            upper: upper * scale,
             standard_error,
         };
         if [estimate.point, estimate.lower, estimate.upper]
@@ -1160,12 +1226,16 @@ mod tests {
         let result = estimate_with_distributions(&values, &config).unwrap();
         let mut rng = Seeded::new(config.seed);
         let mut sample = vec![0.0; values.len()];
+        let mut scratch = Vec::new();
         let mut expected: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::new());
         for _ in 0..config.resamples {
             for value in &mut sample {
                 *value = normalized[draw_index(&mut rng, values.len())];
             }
-            for (rows, value) in expected.iter_mut().zip(statistics(&mut sample)) {
+            for (rows, value) in expected
+                .iter_mut()
+                .zip(statistics(&mut sample, &mut scratch))
+            {
                 rows.push(value * scale);
             }
         }
@@ -1637,6 +1707,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn percentile_bounds_match_sorted_quantiles_without_ordering_the_draws() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for length in [2, 3, 17, 63, 64, 65, 257, 1000] {
+            let draws: Vec<f64> = (0..length)
+                .map(|index| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    // Duplicates on purpose: bootstrap draws repeat observations.
+                    ((state >> 33) % 7) as f64 * 0.5 + index as f64 * 1e-9
+                })
+                .collect();
+            for tail in [0.0, 0.001, 0.025, 0.1, 0.25, 0.499_999] {
+                let mut sorted = draws.clone();
+                sorted.sort_by(f64::total_cmp);
+                let expected = (quantile(&sorted, tail), quantile(&sorted, 1.0 - tail));
+                let mut selected = draws.clone();
+                assert_eq!(
+                    percentile_bounds(&mut selected, tail),
+                    expected,
+                    "length {length} tail {tail}"
+                );
+            }
+        }
+        // Signed zeros are bit-distinct under `total_cmp`; both paths keep the same value.
+        let mut sorted = [-0.0, -0.0, 0.0, 1.0].repeat(16);
+        sorted.sort_by(f64::total_cmp);
+        let expected = (quantile(&sorted, 0.025), quantile(&sorted, 0.975));
+        let mut selected = [-0.0, -0.0, 0.0, 1.0].repeat(16);
+        let actual = percentile_bounds(&mut selected, 0.025);
+        assert_eq!(actual.0.to_bits(), expected.0.to_bits());
+        assert_eq!(actual.1.to_bits(), expected.1.to_bits());
     }
 
     #[test]

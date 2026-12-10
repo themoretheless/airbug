@@ -20,8 +20,8 @@ fn integer(v: &Value, k: &str) -> Result<u64> {
 pub fn import(path: &Path) -> Result<Run> {
     let meta_path = path.join("metadata.json");
     let data_path = path.join("results.json");
-    let meta: Value = serde_json::from_reader(fs::File::open(&meta_path)?)?;
-    let data: Vec<Value> = serde_json::from_reader(fs::File::open(&data_path)?)?;
+    let meta: Value = serde_json::from_slice(&fs::read(&meta_path)?)?;
+    let data: Vec<Value> = serde_json::from_slice(&fs::read(&data_path)?)?;
     let paired = meta.get("binaries").is_some();
     if paired && meta.get("status").and_then(Value::as_str) != Some("complete") {
         return Err(error(

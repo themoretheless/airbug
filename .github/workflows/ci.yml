@@ -34,6 +34,8 @@ jobs:
         run: python bench/scripts/test-feature-matrix.py
       - name: Check cargo bench attribute harness
         run: python bench/scripts/test-cargo-bench.py
+      - name: Check bench projects in separate repositories as one session
+        run: python bench/scripts/test-multi-repo-session.py
       - name: Check worker sample budgets
         run: python bench/scripts/test-worker-sample-budget.py
       - name: Check persistent worker runtime isolation

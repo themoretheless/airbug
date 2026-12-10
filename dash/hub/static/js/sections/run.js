@@ -135,7 +135,7 @@ function eta(p) {
 }
 
 // A matrix or multi-target session keeps run.json one level down, one directory per cell.
-// Process numbers restart in every cell, so offset them to keep merged samples apart.
+// Cell prefixes keep merged samples apart; process numbers stay as measured.
 async function sessionRunJson() {
   if (run.has_run_json) return getJson(run.files + "run.json").catch(() => null);
   const cells = (run.cells || []).filter(c => c.has_run_json);
@@ -151,7 +151,7 @@ async function sessionRunJson() {
   for (const { j, i } of parts) {
     const tag = collide ? cells[i].name + "/" : "";
     merged.cases.push(...(j.cases || []).map(c => tag ? { ...c, id: tag + c.id } : c));
-    for (const o of j.observations || []) merged.observations.push({ ...o, case: tag + (o.case || ""), process: i * 100000 + Number(o.process || 0) });
+    for (const o of j.observations || []) merged.observations.push({ ...o, case: tag + (o.case || "") });
     for (const n of j.notes || []) if (!merged.notes.includes(n)) merged.notes.push(n);
     if (j.status && j.status !== "complete") merged.status = j.status;
   }

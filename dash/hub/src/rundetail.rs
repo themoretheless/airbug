@@ -200,8 +200,9 @@ fn cells(dir: &Path) -> Vec<Value> {
                 .collect()
         })
         .unwrap_or_default();
-    // Matrix cells are numbered; keep them in plan order.
-    names.sort_by_key(|n| (n.parse::<usize>().unwrap_or(usize::MAX), n.clone()));
+    // Matrix cells are numbered, multi-target cells carry the index as a name prefix
+    // (`0-proj-a-bench_a`); both must stay in plan order, not lexical order.
+    names.sort_by_key(|n| (leading_cell_index(n), n.clone()));
     names
         .into_iter()
         .take(MAX_CELLS)
@@ -224,6 +225,16 @@ fn cells(dir: &Path) -> Vec<Value> {
             }))
         })
         .collect()
+}
+
+/// Sort key of a cell directory: its leading index, so `2-…` precedes `10-…`. Names without a
+/// leading number keep their place after the numbered ones.
+fn leading_cell_index(name: &str) -> usize {
+    name.chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap_or(usize::MAX)
 }
 
 fn aggregate(cells: &[Value]) -> Option<String> {
@@ -333,4 +344,33 @@ pub fn describe(root: &Path, registry: &RunStore, id: &str) -> Option<Value> {
         "compare_id": bench.dir.strip_prefix(root.join(".airbug-bench")).ok()
             .map(|p| p.display().to_string().replace('\\', "/")),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::leading_cell_index;
+
+    /// A multi-target session names its cells `0-proj-a-bench_a`, so the leading index, not the
+    /// whole name, decides the order the plan was written in.
+    #[test]
+    fn prefixed_cells_sort_by_index_before_names() {
+        let mut names = [
+            "10-proj-c-bench_c",
+            "2-proj-b-bench_b",
+            "candidate",
+            "0-proj-a-bench_a",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        names.sort_by_key(|n| (leading_cell_index(n), n.clone()));
+        assert_eq!(
+            names,
+            [
+                "0-proj-a-bench_a",
+                "2-proj-b-bench_b",
+                "10-proj-c-bench_c",
+                "candidate"
+            ]
+        );
+    }
 }

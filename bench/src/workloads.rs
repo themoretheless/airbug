@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 pub trait Executor {
+    /// Drive `future` to completion and return its output. Measurement loops do not catch panics,
+    /// so an executor that hands control back early (a spawn wrapper, an internal timeout) must
+    /// report that itself; the harness-built executor panics with a named contract violation.
     fn block_on<F: Future>(&mut self, future: F) -> F::Output;
 }
 #[derive(Default)]
