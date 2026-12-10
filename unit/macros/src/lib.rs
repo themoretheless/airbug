@@ -6,8 +6,8 @@ use quote::{format_ident, quote};
 use syn::{parse_macro_input, parse_quote, spanned::Spanned};
 
 fn runtime() -> syn::Result<Tokens> {
-    match proc_macro_crate::crate_name("airbug") {
-        Ok(proc_macro_crate::FoundCrate::Itself) => Ok(quote!(::airbug)),
+    match proc_macro_crate::crate_name("airbug-test") {
+        Ok(proc_macro_crate::FoundCrate::Itself) => Ok(quote!(::airbug_test)),
         Ok(proc_macro_crate::FoundCrate::Name(name)) => {
             let name = format_ident!("{}", name);
             Ok(quote!(::#name))
@@ -442,7 +442,7 @@ fn derive_mock(input: syn::ItemTrait) -> syn::Result<Tokens> {
             syn::TraitItem::Const(c) => {
                 return Err(syn::Error::new_spanned(
                     c,
-                    "associated constants require a manual mock adapter (see airbug::mock::borrowed)",
+                    "associated constants require a manual mock adapter (see airbug_test::mock::borrowed)",
                 ));
             }
             syn::TraitItem::Fn(_) => {}
@@ -1009,7 +1009,7 @@ impl TestMetaArgs {
                 Ok(())
             } else {
                 Err(meta.error(
-                    "unsupported #[airbug::test] argument; expected epic, feature, story, severity, owner, tms, issue, tag, tags, quarantined, or flaky",
+                    "unsupported #[airbug_test::test] argument; expected epic, feature, story, severity, owner, tms, issue, tag, tags, quarantined, or flaky",
                 ))
             }
         });

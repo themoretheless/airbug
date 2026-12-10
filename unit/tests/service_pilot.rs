@@ -1,24 +1,24 @@
 #![cfg(feature = "macros")]
 //! Real cross-crate service pilot exercising `airbug-checkout-domain` end-to-end with
-//! `#[airbug::mock]` (including generic + associated-type mocks), `CallSequence`,
+//! `#[airbug_test::mock]` (including generic + associated-type mocks), `CallSequence`,
 //! `CompletionBarrier`, `FixtureContext` + `Generate`, `Prop::for_all_shrunk`,
 //! `Snapshots` (`UpdateMode::InlineSource`), and `SoftAssert`.
 
-use airbug::checks::SoftAssert;
-use airbug::fixture::{FixtureContext, Generate as _, GenerationError};
-use airbug::native::TempDir;
-use airbug::order::{CallSequence, CompletionBarrier};
-use airbug::prop::{Prop, PropError};
-use airbug::snapshot::{Snapshots, UpdateMode};
-use airbug::strategy::Strategy;
-use airbug::verify::{VerifyMocks, with_mocks};
+use airbug_test::checks::SoftAssert;
+use airbug_test::fixture::{FixtureContext, Generate as _, GenerationError};
+use airbug_test::native::TempDir;
+use airbug_test::order::{CallSequence, CompletionBarrier};
+use airbug_test::prop::{Prop, PropError};
+use airbug_test::snapshot::{Snapshots, UpdateMode};
+use airbug_test::strategy::Strategy;
+use airbug_test::verify::{VerifyMocks, with_mocks};
 use airbug_checkout_domain::{
     Checkout, CheckoutError, Failure, MockEvents, MockOrders, MockPayments, OrderPlaced,
     OrderRequest, SavedOrder,
 };
 use std::{thread, time::Duration};
 
-#[derive(Debug, Clone, airbug::Generate)]
+#[derive(Debug, Clone, airbug_test::Generate)]
 struct PilotOrderSeed {
     #[fixture(with = gen_positive_id)]
     id: u64,
@@ -40,7 +40,7 @@ fn gen_amount(ctx: &mut FixtureContext) -> Result<u64, GenerationError> {
     Ok(u64::generate(ctx)? % 50_000 + 100)
 }
 
-#[airbug::mock]
+#[airbug_test::mock]
 trait AuditSink<ID>
 where
     ID: Clone,
@@ -251,7 +251,7 @@ fn service_pilot_property_shrinking_and_snapshots() {
     };
     let receipt = saved.receipt();
     let summary = format!("order={} charge={}", receipt.order_id, receipt.charge_id);
-    airbug::assert_inline_snapshot!(summary, @"order=42 charge=ch-42");
+    airbug_test::assert_inline_snapshot!(summary, @"order=42 charge=ch-42");
 
     // InlineSource update flow in temporary file.
     let dir = TempDir::new().unwrap();

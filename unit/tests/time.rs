@@ -1,4 +1,4 @@
-use airbug::time::{Clock, Eventually, ManualClock};
+use airbug_test::time::{Clock, Eventually, ManualClock};
 use std::time::{Duration, SystemTime};
 #[test]
 fn manual_clock_advances_without_sleeping() {
@@ -81,7 +81,7 @@ fn nonadvancing_clock_fails_instead_of_hanging() {
         fn wall_time(&self) -> SystemTime {
             SystemTime::UNIX_EPOCH
         }
-        fn sleep(&self, _: Duration) -> Result<(), airbug::time::ClockError> {
+        fn sleep(&self, _: Duration) -> Result<(), airbug_test::time::ClockError> {
             Ok(())
         }
     }
@@ -132,7 +132,7 @@ fn oversleep_does_not_trigger_probe_past_deadline() {
         fn wall_time(&self) -> SystemTime {
             self.0.wall_time()
         }
-        fn sleep(&self, duration: Duration) -> Result<(), airbug::time::ClockError> {
+        fn sleep(&self, duration: Duration) -> Result<(), airbug_test::time::ClockError> {
             self.0.advance(duration + Duration::from_secs(2))
         }
     }

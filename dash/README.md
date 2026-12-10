@@ -35,16 +35,16 @@ cargo airbug test --junit target/junit.xml -- --workspace
 
 The runner wraps `cargo test --no-fail-fast`, lists tests first (real progress bar), and
 writes `.airbug/runs/{run_id}/` as it goes: `manifest.json`, `progress.json`,
-`report.json` (`airbug.test-report/1`), `junit.xml`, `output.log`, `events/` (from `airbug::report`,
+`report.json` (`airbug.test-report/1`), `junit.xml`, `output.log`, `events/` (from `airbug_test::report`,
 via `AIRBUG_REPORT_DIR`) and a self-contained `index.html`. The hub only reads these
 files, so the run is live at `#/run/{run_id}` whether the hub started first or not.
 
 **Allure / ReportPortal-style TestOps views (`#/tests`):**
 - **Suites:** Grouped by test binary / suite with failure-first sorting and historical pass/fail strips.
-- **Behaviors (`Epic › Feature › Story`):** Hierarchical grouping populated from `airbug::report::epic(...)`, `feature(...)`, and `story(...)`.
-- **Defects:** Automated failure classification into `product_bug` (assertion/comparison diffs), `infrastructure` (connection refused, timeouts, suite crashes), `test_bug` (unclassified panics), `flaky` (passed on retry / marked flaky), and `quarantined` (`airbug::report::quarantined("ISSUE-123")`), plus custom regex/substring rules in `.airbug/defect-rules.json` (`GET/POST /api/v1/tests/rules`).
+- **Behaviors (`Epic › Feature › Story`):** Hierarchical grouping populated from `airbug_test::report::epic(...)`, `feature(...)`, and `story(...)`.
+- **Defects:** Automated failure classification into `product_bug` (assertion/comparison diffs), `infrastructure` (connection refused, timeouts, suite crashes), `test_bug` (unclassified panics), `flaky` (passed on retry / marked flaky), and `quarantined` (`airbug_test::report::quarantined("ISSUE-123")`), plus custom regex/substring rules in `.airbug/defect-rules.json` (`GET/POST /api/v1/tests/rules`).
 - **Slowest:** Top slowest tests in the run with duration bars.
-- **Trace Correlation (`trace:<short> ↗`):** Tests that call `airbug::report::trace_context(trace_id, span_id)` (or auto-capture active OTLP spans) link directly to `#/traces/{trace_id}`.
+- **Trace Correlation (`trace:<short> ↗`):** Tests that call `airbug_test::report::trace_context(trace_id, span_id)` (or auto-capture active OTLP spans) link directly to `#/traces/{trace_id}`.
 - **JUnit XML Export:** Pass `--junit <FILE>` on the CLI or download `/api/v1/runs/{run_id}/junit.xml` directly from the UI header.
 
 ### .NET Aspire-style Resource Orchestrator (`#/resources` & `airbug-hub up`)

@@ -1,4 +1,4 @@
-use airbug::Validator;
+use airbug_test::Validator;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

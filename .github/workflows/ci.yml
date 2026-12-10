@@ -19,7 +19,7 @@ jobs:
       # --no-fail-fast: cargo stops at the first failing test target, so one run reports one
       # obstacle and every further obstacle costs another full run.
       - run: cargo +${{ matrix.toolchain }} test --locked --workspace --all-features --exclude airbug-mon --no-fail-fast
-      - run: cargo +${{ matrix.toolchain }} test --locked -p airbug --no-default-features
+      - run: cargo +${{ matrix.toolchain }} test --locked -p airbug-test --no-default-features
       - run: cargo +${{ matrix.toolchain }} test --locked --workspace --all-features --exclude airbug-mon --release --no-fail-fast
       - name: Check benchmark option domains
         run: python bench/scripts/test-option-domains.py
@@ -73,11 +73,11 @@ jobs:
       - run: cargo +${{ matrix.toolchain }} doc --locked --workspace --all-features --no-deps --exclude airbug-mon
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug --features macros --example native_service
-      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug --example top50
-      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug --features macros --example checkout_pilot -- success
-      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug --features macros --example checkout_pilot -- decline
-      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug --features macros --example checkout_pilot -- store-failure
+      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug-test --features macros --example native_service
+      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug-test --example top50
+      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug-test --features macros --example checkout_pilot -- success
+      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug-test --features macros --example checkout_pilot -- decline
+      - run: cargo +${{ matrix.toolchain }} run --locked -p airbug-test --features macros --example checkout_pilot -- store-failure
       - run: cargo +${{ matrix.toolchain }} clippy --locked --workspace --all-features --all-targets --exclude airbug-mon -- -D warnings
 
   worker-pool-miri:
@@ -123,8 +123,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --locked -p airbug --all-features --test service_pilot --test checkout_pilot --test compile
-      - run: cargo +stable test --locked -p airbug --no-default-features
+      - run: cargo +stable test --locked -p airbug-test --all-features --test service_pilot --test checkout_pilot --test compile
+      - run: cargo +stable test --locked -p airbug-test --no-default-features
 
   airbug-mon:
     strategy:

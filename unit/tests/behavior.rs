@@ -1,4 +1,4 @@
-use airbug::{FixtureContext, Generate, GenerationError, assert_that};
+use airbug_test::{FixtureContext, Generate, GenerationError, assert_that};
 
 #[derive(Debug)]
 struct Order {

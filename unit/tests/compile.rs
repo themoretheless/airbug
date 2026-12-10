@@ -18,7 +18,7 @@ fn consumer_macros_and_compile_fail_diagnostics() {
     let _cleanup = Cleanup(directory.clone());
     fs::create_dir(directory.join("src")).unwrap();
     fs::write(directory.join("Cargo.toml"), format!(
-        "[package]\nname = \"airbug-ui\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\nhelpers = {{ package = \"airbug\", path = {:?}, features = [\"macros\"] }}\n",
+        "[package]\nname = \"airbug-ui\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\nhelpers = {{ package = \"airbug-test\", path = {:?}, features = [\"macros\"] }}\n",
         env!("CARGO_MANIFEST_DIR")
     )).unwrap();
     let cases = [

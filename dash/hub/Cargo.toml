@@ -35,4 +35,4 @@ airbug-err = { path = "../../err", default-features = false }
 airbug-bench.workspace = true
 
 [dev-dependencies]
-airbug = { path = "../../unit", features = ["macros", "json"] }
+airbug-test = { path = "../../unit", features = ["macros", "json"] }

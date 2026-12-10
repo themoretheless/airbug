@@ -1,7 +1,7 @@
 //! Type-erased strict mock for trait methods with generic parameters.
 //!
 //! [`GenericMock`] stores independent per-`(Args, Return)` expectation lists keyed by
-//! `(TypeId::of::<A>(), TypeId::of::<R>())`, enabling `#[airbug::mock]` to verify calls to
+//! `(TypeId::of::<A>(), TypeId::of::<R>())`, enabling `#[airbug_test::mock]` to verify calls to
 //! generic trait methods without requiring `Args: Debug`.
 
 use crate::order::{CallSequence, SequenceStep};
@@ -156,7 +156,7 @@ struct GenericState {
 
 /// Thread-safe strict mock supporting generic method signatures keyed by `(Args, Return)`.
 ///
-/// Generated automatically for generic methods in `#[airbug::mock]` traits, or usable directly
+/// Generated automatically for generic methods in `#[airbug_test::mock]` traits, or usable directly
 /// in manual mock adapters. Clones share the same underlying state.
 #[derive(Clone)]
 pub struct GenericMock {

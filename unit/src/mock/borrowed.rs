@@ -12,8 +12,8 @@
 //! `Mock<OwnedArgs, OwnedRet>`, and map at the trait impl boundary.
 //!
 //! ```rust
-//! use airbug::Mock;
-//! use airbug::mock::borrowed;
+//! use airbug_test::Mock;
+//! use airbug_test::mock::borrowed;
 //!
 //! trait Store {
 //!     type Key;

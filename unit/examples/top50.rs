@@ -1,4 +1,4 @@
-use airbug::prelude::*;
+use airbug_test::prelude::*;
 use std::time::{Duration, SystemTime};
 fn main() {
     let mut fixture = FixtureContext::with_seed(42);

@@ -6,7 +6,7 @@ pub mod generic;
 mod journal;
 mod matcher;
 
-/// Re-exported so `airbug::mock::MockError` keeps naming the error this module
+/// Re-exported so `airbug_test::mock::MockError` keeps naming the error this module
 /// produces, even though the type itself lives one level up.
 pub use crate::verify::{MockError, VerificationErrors, VerifyMocks, with_mocks, with_mocks_async};
 pub use capture::Capture;

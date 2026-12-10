@@ -1,5 +1,5 @@
 [package]
-name = "airbug"
+name = "airbug-test"
 version = "0.12.1"
 edition.workspace = true
 rust-version.workspace = true

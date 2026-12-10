@@ -1,18 +1,18 @@
 //! Production service adoption of `airbug` (`unit`) inside `airbug-hub`:
 //! exercises `HubApp`, `IssueStore`, `SymbolStore`, `StreamHub`, and `EventEnvelope`
-//! using `#[airbug::mock]`, `Capture`, `CallSequence`, `CompletionBarrier`,
+//! using `#[airbug_test::mock]`, `Capture`, `CallSequence`, `CompletionBarrier`,
 //! `FixtureContext` + `#[derive(Generate)]`, `Prop::for_all_shrunk`, `Snapshots`,
 //! `SoftAssert`, and `assert_that` without binding TCP loopback sockets.
 
-use airbug::checks::SoftAssert;
-use airbug::fixture::{FixtureContext, Generate as _, GenerationError};
-use airbug::mock::Capture;
-use airbug::native::TempDir;
-use airbug::order::{CallSequence, CompletionBarrier};
-use airbug::prop::{Prop, PropError};
-use airbug::snapshot::{JsonMode, Snapshots, UpdateMode};
-use airbug::verify::{VerifyMocks, with_mocks};
-use airbug::{assert_that, prelude::Matcher};
+use airbug_test::checks::SoftAssert;
+use airbug_test::fixture::{FixtureContext, Generate as _, GenerationError};
+use airbug_test::mock::Capture;
+use airbug_test::native::TempDir;
+use airbug_test::order::{CallSequence, CompletionBarrier};
+use airbug_test::prop::{Prop, PropError};
+use airbug_test::snapshot::{JsonMode, Snapshots, UpdateMode};
+use airbug_test::verify::{VerifyMocks, with_mocks};
+use airbug_test::{assert_that, prelude::Matcher};
 use airbug_err::{
     DebugImage, EVENT_SCHEMA_VERSION, Event, Exception, Frame, Severity, Stacktrace, User,
 };
@@ -28,12 +28,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-#[airbug::mock]
+#[airbug_test::mock]
 trait IssueSink {
     fn ingest(&self, event: Event, webhook: Option<String>) -> Result<IngestResponse, String>;
 }
 
-#[airbug::mock]
+#[airbug_test::mock]
 trait IncidentNotifier {
     fn notify(&self, issue_id: String, title: String) -> Result<(), String>;
 }
@@ -74,7 +74,7 @@ impl IssueStore for MockIssueStore {
     }
 }
 
-#[derive(Debug, Clone, airbug::Generate)]
+#[derive(Debug, Clone, airbug_test::Generate)]
 struct EventSeed {
     #[fixture(with = gen_short_id)]
     event_id: String,

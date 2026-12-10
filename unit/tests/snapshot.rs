@@ -1,4 +1,4 @@
-use airbug::snapshot::{SnapshotError, Snapshots, UpdateMode, text_diff};
+use airbug_test::snapshot::{SnapshotError, Snapshots, UpdateMode, text_diff};
 use std::{path::PathBuf, time::SystemTime};
 static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 struct Temp(PathBuf);

@@ -1,4 +1,4 @@
-use airbug::{
+use airbug_test::{
     FixtureContext, Generate, GenerationError, GenerationErrorKind, Mock, Validator, assert_that,
 };
 use std::sync::Arc;

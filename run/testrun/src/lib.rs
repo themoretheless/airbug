@@ -2,7 +2,7 @@
 //!
 //! The runner lists tests first (`cargo test … -- --list`) so the hub can show a real
 //! progress bar, then runs them with `AIRBUG_REPORT_DIR` pointing into the run directory so
-//! `airbug::report` steps, comparisons and attachments land beside the results. Everything is
+//! `airbug_test::report` steps, comparisons and attachments land beside the results. Everything is
 //! plain files (see [`model`]); the hub only reads them, so a run is live in the dashboard
 //! whether or not the hub was started first.
 pub mod defects;

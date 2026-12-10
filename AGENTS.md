@@ -102,7 +102,7 @@ Checks, in order:
 `target/airbug-report/runs/<id>/run.json` while they execute. Run it with:
 
 ```sh
-cargo run -p airbug --features json --bin airbug_report -- --all-features --locked --doc-tests
+cargo run -p airbug-test --features json --bin airbug_report -- --all-features --locked --doc-tests
 ```
 
 The hub's `/#/runs` tab displays test and benchmark launch history, case progress,
@@ -133,8 +133,8 @@ cargo airbug test --junit junit.xml -- --workspace --exclude airbug-mon   # anyt
   test, and keeps working after the run finishes.
 - Files: `.airbug/runs/<run_id>/{manifest,progress,report}.json`, `junit.xml`, `output.log`, `events/`,
   and a self-contained `index.html`. `report.json` is `airbug.test-report/1`.
-- The runner sets `AIRBUG_REPORT_DIR`, so `airbug::report` steps (`step`, `step_async`),
-  TestOps taxonomy (`#[airbug::test(epic = ..., feature = ..., story = ..., severity = ..., owner = ...)]`),
+- The runner sets `AIRBUG_REPORT_DIR`, so `airbug_test::report` steps (`step`, `step_async`),
+  TestOps taxonomy (`#[airbug_test::test(epic = ..., feature = ..., story = ..., severity = ..., owner = ...)]`),
   comparisons and attachments land on the right test (`unit/src/report.rs`), and defects are
   automatically classified (`product_bug`, `test_bug`, `infrastructure`, `flaky`, `quarantined`).
 - Exit code: 0 all passed, cargo's code otherwise, 130 on Ctrl+C. `--out DIR` writes the

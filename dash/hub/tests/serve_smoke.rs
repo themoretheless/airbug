@@ -569,7 +569,7 @@ fn launch_history_updates_and_serves_only_registered_attachments() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// A throwaway crate with every outcome libtest can report, plus `airbug::report` steps.
+/// A throwaway crate with every outcome libtest can report, plus `airbug_test::report` steps.
 /// `POST /runs/<id>/rerun` starts a runner for just the failed test, linked to the original.
 fn rerun_failed_tests(port: u16, run_id: &str) {
     let path = format!("/api/v1/runs/{run_id}/rerun");
@@ -667,9 +667,9 @@ mod tests {
 
     #[test]
     fn reported() {
-        airbug::report::step("Outer", || {
-            airbug::report::step("Inner", || {
-                airbug::report::assert_equal("sum", &4, &super::add(2, 2));
+        airbug_test::report::step("Outer", || {
+            airbug_test::report::step("Inner", || {
+                airbug_test::report::assert_equal("sum", &4, &super::add(2, 2));
             });
         });
     }

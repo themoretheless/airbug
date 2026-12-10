@@ -12,7 +12,7 @@ use a separate procedural-macro crate.
 ## Cross-method order (0.5)
 
 ```rust
-use airbug::{CallSequence, Mock, with_mocks};
+use airbug_test::{CallSequence, Mock, with_mocks};
 let order = CallSequence::new("checkout");
 let charge = Mock::<(), ()>::new("payments.charge");
 let save = Mock::<(), ()>::new("orders.save");
@@ -62,7 +62,7 @@ cargo run --features macros --example checkout_pilot -- store-failure
 The `prelude` is optional; direct module imports remain supported.
 
 ```rust
-use airbug::prelude::*;
+use airbug_test::prelude::*;
 let mut fixture = FixtureContext::with_seed(42);
 fixture.reuse(10u64);
 let temporary = fixture.scoped(|ctx| { ctx.reuse(20u64); ctx.build::<u64>() });
@@ -80,7 +80,7 @@ or unwind but retains RNG progress. Root generation errors include the seed.
 Boundary sets live in `fixture::boundaries` for ordinary table-driven tests.
 
 ```rust
-use airbug::prelude::*;
+use airbug_test::prelude::*;
 let capture = Capture::new(4);
 let fetch = Mock::<u64, Option<u64>>::new("fetch");
 fetch.journal_capacity(4);
@@ -105,7 +105,7 @@ only; it rejects active calls, ordered expectations and one-shot/response-sequen
 clear separate captures or reopen configuration.
 
 ```rust
-use airbug::prelude::*;
+use airbug_test::prelude::*;
 let mut report = CheckReport::default();
 report.equal("order.quantity", &2, &2);
 report.assert();
@@ -124,7 +124,7 @@ finite values and nonnegative finite tolerance. Panic checks require UnwindSafe
 closures and unwind builds; non-string panic payloads do not match text.
 
 ```rust
-use airbug::Validator;
+use airbug_test::Validator;
 let validator = Validator::<(u8, u8)>::new()
     .check("end", "range_order", "end must follow start", |(start, end)| start <= end)
     .max_errors(2);
@@ -143,7 +143,7 @@ rules and skips later callbacks once full; global stop_on_first_failure sets it
 to one. Error maps convert owned records into application-specific formats.
 
 ```rust
-use airbug::prelude::*;
+use airbug_test::prelude::*;
 let snapshots = Snapshots::new("snapshots").redact("request-123", "<request>");
 snapshots.inline("id=<request>", "id=request-123").unwrap();
 ```
@@ -161,7 +161,7 @@ partial output. A process crash may leave .lock/.tmp files for manual cleanup.
 Snapshot directories are caller-owned trusted locations, not a sandbox boundary.
 
 ```rust
-use airbug::prelude::*;
+use airbug_test::prelude::*;
 use std::time::{Duration, SystemTime};
 let clock = ManualClock::new(SystemTime::UNIX_EPOCH);
 let mut attempts = 0;
@@ -187,7 +187,7 @@ migrating. Custom Generate implementations from 0.3 remain unchanged.
 
 ```toml
 [dev-dependencies]
-airbug = { path = "../airbug", features = ["macros"] }
+airbug-test = { git = "https://github.com/themoretheless/airbug", branch = "release", features = ["macros"] }
 ```
 
 Omit `features` for the dependency-free core. Validator may be used as a normal
@@ -198,22 +198,22 @@ runner, global state, or mandatory TestContext is installed.
 
 There is one canonical path per name, so examples stay comparable:
 
-- The main types come from the crate root: `airbug::{Mock, Validator,
+- The main types come from the crate root: `airbug_test::{Mock, Validator,
   FixtureContext, CallSequence, assert_that, with_mocks}`.
-- Supporting types stay in their module: `airbug::mock::{Capture, Matcher}`,
-  `airbug::time::{Clock, ManualClock}`, `airbug::snapshot::Snapshots`,
-  `airbug::checks::*`.
-- `airbug::prelude::*` pulls in both sets at once, for test files that would
+- Supporting types stay in their module: `airbug_test::mock::{Capture, Matcher}`,
+  `airbug_test::time::{Clock, ManualClock}`, `airbug_test::snapshot::Snapshots`,
+  `airbug_test::checks::*`.
+- `airbug_test::prelude::*` pulls in both sets at once, for test files that would
   otherwise open with a long import list.
 
 Prefer the root path over the module path for anything the root re-exports:
-`airbug::Mock`, not `airbug::mock::Mock`.
+`airbug_test::Mock`, not `airbug_test::mock::Mock`.
 
 ## Derived generation and field builders
 
 ```rust
 # #[cfg(feature = "macros")] {
-use airbug::{FixtureContext, Generate};
+use airbug_test::{FixtureContext, Generate};
 #[derive(Generate)]
 struct Order {
     customer: String,
@@ -247,7 +247,7 @@ The generated builder is named `TypeFixtureBuilder`; reserve that type name.
 
 ```rust
 # #[cfg(feature = "macros")]
-#[airbug::cases(empty(0, 0), positive(2, 4), negative(-3, -6))]
+#[airbug_test::cases(empty(0, 0), positive(2, 4), negative(-3, -6))]
 fn doubles(input: i32, expected: i32) {
     assert_eq!(input * 2, expected);
 }
@@ -263,7 +263,7 @@ attribute directly for async tests.
 ## Extra native assertions
 
 ```rust
-use airbug::{assert_contains, assert_same_items, check_all};
+use airbug_test::{assert_contains, assert_same_items, check_all};
 assert_contains!([1, 2, 3], 2);
 assert_same_items!([1, 2, 1], [2, 1, 1]);
 let quantity = 2;
@@ -280,8 +280,8 @@ macros supplement native assertions and do not require fluent assertion syntax.
 
 ```rust
 # #[cfg(feature = "macros")] {
-use airbug::with_mocks;
-#[airbug::mock]
+use airbug_test::with_mocks;
+#[airbug_test::mock]
 trait Repository: Send + Sync {
     fn lookup(&self, customer: &str) -> Option<u64>;
 }
@@ -319,7 +319,7 @@ still runs on normal completion, even when the body returns Err.
 ## Fixture
 
 ```rust
-use airbug::{FixtureContext, Generate, GenerationError};
+use airbug_test::{FixtureContext, Generate, GenerationError};
 struct Order { id: u64, customer: String }
 impl Generate for Order {
     fn generate(ctx: &mut FixtureContext) -> Result<Self, GenerationError> {
@@ -353,7 +353,7 @@ cryptographic or property-testing generator. Floats are finite in [0, 1).
 ## Assertions
 
 ```rust
-use airbug::assert_that;
+use airbug_test::assert_that;
 assert_that(&Some(5)).value().is_between(&1, &10);
 assert_that(&vec![1, 2]).has_length(2).contains(&1);
 assert_that("Alice").because("customer was fixed").starts_with("Al");
@@ -370,7 +370,7 @@ stop on first failure; there is no soft-assertion scope.
 ## Validator
 
 ```rust
-use airbug::Validator;
+use airbug_test::Validator;
 struct User { name: String, age: u8 }
 let validator = Validator::<User>::new()
     .rule_for("name", |u| &u.name)
@@ -397,7 +397,7 @@ shared across threads. Callbacks run synchronously and their panics propagate.
 ## Mock
 
 ```rust
-use airbug::Mock;
+use airbug_test::Mock;
 let lookup = Mock::new("Repository::lookup");
 lookup.expect("known id", |id: &u64| *id == 7)
     .times(2).returns(Some(String::from("Alice")));
@@ -424,7 +424,7 @@ verifies; forgetting verification leaves missing calls undetected. Do not captur
 strong clones of a mock in its own answer permanently: that creates an Arc cycle.
 
 The low-level mock API uses owned `'static` argument/result types (with
-`airbug::mock::borrowed` helpers and `#[airbug::mock]` `ToOwned` adapters for
+`airbug_test::mock::borrowed` helpers and `#[airbug_test::mock]` `ToOwned` adapters for
 shared-reference inputs). Borrowed-return lifetime modeling remains outside
 this release's surface.
 
@@ -432,7 +432,7 @@ this release's surface.
 
 ```text
 cargo test --workspace --all-features
-cargo test -p airbug --no-default-features
+cargo test -p airbug-test --no-default-features
 cargo test --workspace --all-features --release
 cargo run --features macros --example native_service
 cargo clippy --workspace --all-features --all-targets -- -D warnings
@@ -449,12 +449,12 @@ to try_build()?. Validator callbacks now require Send + Sync. This is a release
 candidate for the documented surface, not compatibility with every .NET API.
 Publishing and a stable 1.0 contract require a release review and successful CI.
 
-Structured diagnostics are opt-in via `airbug::report::step`, `try_step`,
+Structured diagnostics are opt-in via `airbug_test::report::step`, `try_step`,
 `step_async`, `try_step_async`, `attach_text`, `attach_bytes`, `assert_equal`
 and `assert_text_equal`. TestOps taxonomy (`epic`, `feature`, `story`,
 `severity`, `owner`, `tag`, `tms_link`, `issue_link`, `parameter`, `quarantine`,
-`trace_context`) can be recorded directly through `airbug::report::*` or via
-`#[airbug::test(epic = "...", feature = "...", severity = "critical", owner = "...")]`
+`trace_context`) can be recorded directly through `airbug_test::report::*` or via
+`#[airbug_test::test(epic = "...", feature = "...", severity = "critical", owner = "...")]`
 on both synchronous and `async` tests. Equality failures from fluent assertions
 and `CheckReport` are recorded too. Step/comparison statuses remain distinct
 from the native test outcome.
@@ -468,9 +468,9 @@ steps, comparisons and attachments. Start the hub in the workspace you measure:
 
 ```sh
 cargo run -p airbug-hub -- serve --root .
-cargo run -p airbug --features json --bin airbug_report -- --all-features --locked
+cargo run -p airbug-test --features json --bin airbug_report -- --all-features --locked
 # Select a target and test name:
-cargo run -p airbug --features json --bin airbug_report -- --filter checkout -- -p airbug --test reporting
+cargo run -p airbug-test --features json --bin airbug_report -- --filter checkout -- -p airbug-test --test reporting
 ```
 
 Open the hub's **Runs** tab (`/#/runs`). Every launch has its own

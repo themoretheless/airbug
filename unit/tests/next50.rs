@@ -1,13 +1,13 @@
-use airbug::checks::{SoftAssert, assert_duration_eq};
-use airbug::fixture::FixtureContext;
-use airbug::mock::{GenericMock, VerifyMocks};
-use airbug::native::{EnvScope, TempDir};
-use airbug::order::{CallDag, CallSequence, CompletionBarrier, happened_before};
-use airbug::prop::{Prop, PropError, PropFailure, Shrink};
-use airbug::snapshot::{SnapshotError, Snapshots, UpdateMode};
-use airbug::strategy::Strategy;
-use airbug::time::{Clock, Deadline, Eventually, ManualClock, ParkClock, Retry};
-use airbug::validation::{ValidationCancel, Validator, validate_parallel};
+use airbug_test::checks::{SoftAssert, assert_duration_eq};
+use airbug_test::fixture::FixtureContext;
+use airbug_test::mock::{GenericMock, VerifyMocks};
+use airbug_test::native::{EnvScope, TempDir};
+use airbug_test::order::{CallDag, CallSequence, CompletionBarrier, happened_before};
+use airbug_test::prop::{Prop, PropError, PropFailure, Shrink};
+use airbug_test::snapshot::{SnapshotError, Snapshots, UpdateMode};
+use airbug_test::strategy::Strategy;
+use airbug_test::time::{Clock, Deadline, Eventually, ManualClock, ParkClock, Retry};
+use airbug_test::validation::{ValidationCancel, Validator, validate_parallel};
 use std::{
     cell::Cell,
     future::Future,
@@ -91,7 +91,7 @@ fn json_snapshot_is_canonical() {
 #[cfg(feature = "json")]
 #[test]
 fn json_mode_compact_is_stable() {
-    use airbug::snapshot::JsonMode;
+    use airbug_test::snapshot::JsonMode;
     let dir = Temp::new("json-compact");
     let snaps = Snapshots::new(&dir.0)
         .mode(UpdateMode::CreateMissing)
@@ -308,7 +308,7 @@ fn call_dag_and_happened_before() {
 
 #[test]
 fn prop_shrink_from_minimizes_u64() {
-    use airbug::prop::Shrink;
+    use airbug_test::prop::Shrink;
     assert!(10u64.shrink().contains(&5));
     let minimal = Prop::shrink_from::<u64, _>(42, |_| Ok(false)).unwrap();
     assert_eq!(minimal, 0);
@@ -319,7 +319,7 @@ fn prop_shrink_from_string() {
     let fail_seed = (0..200u64)
         .find(|&s| {
             let mut ctx = FixtureContext::with_seed(s);
-            let value: String = airbug::Generate::generate(&mut ctx).unwrap();
+            let value: String = airbug_test::Generate::generate(&mut ctx).unwrap();
             !value.is_empty()
         })
         .expect("non-empty string seed");
@@ -329,7 +329,7 @@ fn prop_shrink_from_string() {
 
 #[test]
 fn pending_response_stays_pending() {
-    use airbug::mock::{Mock, pending_response};
+    use airbug_test::mock::{Mock, pending_response};
     use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
     fn raw() -> RawWaker {
@@ -354,8 +354,8 @@ fn pending_response_stays_pending() {
 
 #[test]
 fn map_args_and_borrowed_helpers() {
-    use airbug::mock::borrowed;
-    let mock = airbug::Mock::<String, usize>::new("len");
+    use airbug_test::mock::borrowed;
+    let mock = airbug_test::Mock::<String, usize>::new("len");
     mock.expect("hello", |s| s == "HELLO")
         .map_args(|s| s.to_ascii_uppercase())
         .at_least(1)
@@ -367,7 +367,7 @@ fn map_args_and_borrowed_helpers() {
         5
     );
 
-    let once = airbug::Mock::<String, usize>::new("once");
+    let once = airbug_test::Mock::<String, usize>::new("once");
     once.expect("x", |s| s == "x").returns(1);
     assert_eq!(borrowed::to_owned_arg("x"), String::from("x"));
     assert_eq!(borrowed::call_to_owned(&once, "x"), 1);
@@ -449,9 +449,9 @@ fn inline_source_rewrites_literals_atomically_and_tracks_line_deltas() {
     );
 
     // Matching macro assertion passes cleanly without mutating anything.
-    airbug::assert_inline_snapshot!(verify_snaps => "alpha\n\"beta\"", r#"alpha
+    airbug_test::assert_inline_snapshot!(verify_snaps => "alpha\n\"beta\"", r#"alpha
 "beta""#);
-    airbug::assert_inline_snapshot!("exact", @"exact");
+    airbug_test::assert_inline_snapshot!("exact", @"exact");
 }
 
 #[test]
@@ -515,5 +515,5 @@ fn generic_mock_verifies_multiple_type_instantiations_and_sequences() {
 
 #[test]
 fn report_flaky_is_callable() {
-    airbug::report::flaky("next50 batch3");
+    airbug_test::report::flaky("next50 batch3");
 }

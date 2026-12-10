@@ -44,6 +44,7 @@ rust-version = "1.96"
 [workspace.dependencies]
 airbug-run = { path = "run", version = "0.12.1" }
 airbug-testrun = { path = "run/testrun", version = "0.12.1" }
+airbug-test = { path = "unit", version = "0.12.1" }
 airbug-macros = { path = "unit/macros", version = "0.12.1" }
 airbug-bench = { path = "bench", version = "0.13.0" }
 airbug-bench-macros = { path = "bench/macros", version = "0.13.0" }

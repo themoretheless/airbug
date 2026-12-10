@@ -1,9 +1,9 @@
 //! NEXT50 surface demo: Prop, SoftAssert, snapshots, Eventually, choose_weighted.
-use airbug::checks::SoftAssert;
-use airbug::fixture::FixtureContext;
-use airbug::prop::Prop;
-use airbug::snapshot::{Snapshots, UpdateMode};
-use airbug::time::{Clock, Eventually, ManualClock};
+use airbug_test::checks::SoftAssert;
+use airbug_test::fixture::FixtureContext;
+use airbug_test::prop::Prop;
+use airbug_test::snapshot::{Snapshots, UpdateMode};
+use airbug_test::time::{Clock, Eventually, ManualClock};
 use std::time::{Duration, SystemTime};
 
 fn main() {

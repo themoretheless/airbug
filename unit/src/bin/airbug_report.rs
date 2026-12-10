@@ -1,4 +1,4 @@
-use airbug::report::live::{Run, project_root};
+use airbug_test::report::live::{Run, project_root};
 use serde_json::Value;
 use std::{
     env, fs,
@@ -477,10 +477,10 @@ mod tests {
     #[test]
     fn accepts_target_selection_and_rejects_protocol_override() {
         assert_eq!(
-            parse_args_from(["--filter", "hello", "--", "-p", "airbug"])
+            parse_args_from(["--filter", "hello", "--", "-p", "airbug-test"])
                 .unwrap()
                 .cargo_args,
-            ["-p", "airbug"]
+            ["-p", "airbug-test"]
         );
         assert!(parse_args_from(["--", "--message-format=json"]).is_err());
     }

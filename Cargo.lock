@@ -149,20 +149,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "airbug"
-version = "0.12.1"
-dependencies = [
- "airbug-checkout-domain",
- "airbug-macros",
- "serde_json",
-]
-
-[[package]]
 name = "airbug-bench"
 version = "0.13.0"
 dependencies = [
- "airbug",
  "airbug-bench-macros",
+ "airbug-test",
  "backtrace",
  "futures-executor",
  "libc",
@@ -190,7 +181,7 @@ dependencies = [
 name = "airbug-checkout-domain"
 version = "0.12.1"
 dependencies = [
- "airbug",
+ "airbug-test",
 ]
 
 [[package]]
@@ -236,10 +227,10 @@ dependencies = [
 name = "airbug-hub"
 version = "0.13.0"
 dependencies = [
- "airbug",
  "airbug-bench",
  "airbug-err",
  "airbug-run",
+ "airbug-test",
  "airbug-testrun",
  "base64 0.22.1",
  "ctrlc",
@@ -319,6 +310,15 @@ name = "airbug-run"
 version = "0.12.1"
 dependencies = [
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "airbug-test"
+version = "0.12.1"
+dependencies = [
+ "airbug-checkout-domain",
+ "airbug-macros",
  "serde_json",
 ]
 

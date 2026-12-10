@@ -1,5 +1,5 @@
 #![cfg(feature = "macros")]
-use airbug::{FixtureContext, Generate, GenerationError, VerifyMocks, with_mocks};
+use airbug_test::{FixtureContext, Generate, GenerationError, VerifyMocks, with_mocks};
 
 #[derive(Debug, Generate)]
 struct Order {
@@ -82,7 +82,7 @@ fn override_skips_failing_generator_and_tracks_root_depth() {
     ctx.max_depth(0);
     assert!(ctx.builder::<Fallible>().with_value(7).try_build().is_err());
 }
-#[airbug::mock]
+#[airbug_test::mock]
 trait Repository: Send + Sync {
     fn lookup(&self, name: &str) -> Option<u64>;
     fn save(&mut self, id: u64, labels: &[String]) -> Result<(), String>;
@@ -120,22 +120,22 @@ fn optional_verification_wrapper_preserves_native_assertions() {
         assert_eq!(repository.lookup("Alice"), Some(1));
     });
 }
-#[airbug::cases(zero(0, 0), positive(2, 4), negative(-3, -6))]
+#[airbug_test::cases(zero(0, 0), positive(2, 4), negative(-3, -6))]
 fn doubles(input: i32, expected: i32) {
     assert_eq!(input * 2, expected);
 }
-#[airbug::cases(valid("42"))]
+#[airbug_test::cases(valid("42"))]
 fn parsing(value: &str) -> Result<(), std::num::ParseIntError> {
     assert_eq!(value.parse::<u8>()?, 42);
     Ok(())
 }
-#[airbug::cases(wrong(0))]
+#[airbug_test::cases(wrong(0))]
 #[should_panic(expected = "positive")]
 fn requires_positive(value: i32) {
     assert!(value > 0, "positive");
 }
 
-#[airbug::mock]
+#[airbug_test::mock]
 trait AsyncStore {
     async fn get(&self, id: u64) -> String;
 }
@@ -151,7 +151,7 @@ fn async_mock_and_verification_use_callers_executor() {
         .expect("id", |(id,)| *id == 1)
         .returns("found".into());
     let mocks: [&dyn VerifyMocks; 1] = [&store];
-    let future = airbug::with_mocks_async(&mocks, async {
+    let future = airbug_test::with_mocks_async(&mocks, async {
         assert_eq!(store.get(1).await, "found");
     });
     let mut future = std::pin::pin!(future);
@@ -163,7 +163,7 @@ fn async_mock_and_verification_use_callers_executor() {
     ));
 }
 
-#[airbug::mock]
+#[airbug_test::mock]
 trait GenericKV<K, V = String>
 where
     K: Eq + std::hash::Hash,
@@ -227,7 +227,7 @@ fn builder_overrides_root_factory_without_mutating_it() {
     assert_eq!(ctx.build::<Keywords>().r#type, 4);
 }
 
-#[airbug::test(
+#[airbug_test::test(
     epic = "Checkout",
     feature = "Payments",
     story = "Card authorization",
@@ -241,10 +241,10 @@ fn builder_overrides_root_factory_without_mutating_it() {
     flaky = "sandbox jitter"
 )]
 fn annotated_test_records_taxonomy_and_runs_as_native_test() {
-    let dir = airbug::native::TempDir::new().unwrap();
-    let _env = airbug::native::EnvScope::set("AIRBUG_REPORT_DIR", dir.path());
-    // Re-invoke a function annotated with #[airbug::test] inside the scoped report dir:
-    #[airbug::test(
+    let dir = airbug_test::native::TempDir::new().unwrap();
+    let _env = airbug_test::native::EnvScope::set("AIRBUG_REPORT_DIR", dir.path());
+    // Re-invoke a function annotated with #[airbug_test::test] inside the scoped report dir:
+    #[airbug_test::test(
         epic = "Checkout",
         feature = "Payments",
         story = "Card authorization",
@@ -258,7 +258,7 @@ fn annotated_test_records_taxonomy_and_runs_as_native_test() {
         flaky = "sandbox jitter"
     )]
     async fn inner_async() -> u32 {
-        airbug::report::step_async("Authorize card", async { 2500 }).await
+        airbug_test::report::step_async("Authorize card", async { 2500 }).await
     }
 
     use std::{

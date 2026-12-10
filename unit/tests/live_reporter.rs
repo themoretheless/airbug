@@ -25,9 +25,9 @@ fn reporter_preserves_outcomes_diagnostics_history_and_exit_codes() {
         )));
     fs::create_dir_all(root.0.join("src")).unwrap();
     let airbug_path = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
-    fs::write(root.0.join("Cargo.toml"), format!("[package]\nname='reporter-fixture'\nversion='0.0.0'\nedition='2024'\n[workspace]\n[dev-dependencies]\nairbug={{path={airbug_path:?}}}\n")).unwrap();
+    fs::write(root.0.join("Cargo.toml"), format!("[package]\nname='reporter-fixture'\nversion='0.0.0'\nedition='2024'\n[workspace]\n[dev-dependencies]\nairbug-test={{path={airbug_path:?}}}\n")).unwrap();
     fs::write(root.0.join("src/lib.rs"), r#"
-#[test] fn passes_with_steps() { airbug::report::step("prepare <value>", || { airbug::report::attach_text("payload.txt", "hello").unwrap(); airbug::report::assert_equal("value", &1, &1); }); }
+#[test] fn passes_with_steps() { airbug_test::report::step("prepare <value>", || { airbug_test::report::attach_text("payload.txt", "hello").unwrap(); airbug_test::report::assert_equal("value", &1, &1); }); }
 #[test] fn fails() { panic!("expected fixture failure"); }
 #[test] #[ignore] fn ignored() { panic!("must not run"); }
 #[test] #[should_panic(expected="expected panic")] fn expected_panic() { panic!("expected panic"); }

@@ -1,4 +1,4 @@
-use airbug::{
+use airbug_test::{
     Mock,
     mock::{Capture, Matcher},
 };

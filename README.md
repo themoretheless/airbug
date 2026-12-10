@@ -2,11 +2,11 @@
 
 Rust toolkit split by job. One naming rule:
 
-**Folders = domains. Packages = `airbug` or `airbug-<role>`.**
+**Folders = domains. Packages = `airbug-<role>`; the test framework is `airbug-test`.**
 
 | Domain folder | Packages |
 |---------------|----------|
-| `unit/` | `airbug`, `airbug-macros`, `airbug-containers`, `airbug-checkout-domain` |
+| `unit/` | `airbug-test`, `airbug-macros`, `airbug-containers`, `airbug-checkout-domain` |
 | `bench/` | `airbug-bench`, `airbug-bench-macros`, `cargo-airbug-bench` |
 | `mon/` | `airbug-mon` |
 | `otel/` | `airbug-otel` |
@@ -16,8 +16,8 @@ Rust toolkit split by job. One naming rule:
 | `run/` | `airbug-run` (run format + store shared by runners and the hub), `airbug-testrun` (the test runner behind `cargo airbug test`) |
 
 ```text
-unit/                      # package: airbug (Allure/ReportPortal-style TestOps, #[airbug::test], async steps)
-  macros/                  # airbug-macros (#[airbug::test(...)], #[test_case], #[test_matrix])
+unit/                      # package: airbug-test (Allure/ReportPortal-style TestOps, #[airbug_test::test], async steps)
+  macros/                  # airbug-macros (#[airbug_test::test(...)], #[test_case], #[test_matrix])
   containers/              # airbug-containers
   checkout-domain/         # airbug-checkout-domain
 bench/                     # package: airbug-bench
@@ -50,7 +50,7 @@ Hub binds **`127.0.0.1` only**. Issue webhooks accept **`http://` only**. This i
 
 | Area | Status | Notes |
 |------|--------|-------|
-| `unit` / macros | release / publishable | `#[airbug::test]` taxonomy, sync + `step_async` steps, OTel trace correlation, defect classification, JUnit XML |
+| `unit` / macros | release / publishable | `#[airbug_test::test]` taxonomy, sync + `step_async` steps, OTel trace correlation, defect classification, JUnit XML |
 | `bench` / cli / macros | release / publishable | Typed `BenchError`; docs synced to in-crate modules |
 | `otel` | full OTel stack | OTLP HTTP (`protobuf`/`json`, `gzip`) + gRPC, traces/metrics/logs/profiles, W3C propagation, `TracingOtelLayer`, `InMemoryTelemetry` |
 | `err` | full Sentry stack | `EventTransport` + `in_app` frames + structured breadcrumbs + Release Health sessions + OTel `trace_id`/`span_id` correlation |
@@ -68,7 +68,7 @@ Known debt (not blocking): none on `syn` majors (unit + bench macros both on syn
 ```bash
 cargo test --workspace --locked --exclude airbug-mon   # cross-platform
 cargo test -p airbug-mon                               # host sampler (window: --features gui)
-cargo test -p airbug --all-features
+cargo test -p airbug-test --all-features
 cargo test -p airbug-otel --all-features
 cargo test -p airbug-err --all-features
 cargo test -p airbug-hub

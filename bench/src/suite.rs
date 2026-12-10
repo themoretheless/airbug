@@ -3797,7 +3797,7 @@ impl<'a> Suite<'a> {
         selection: &crate::Selection,
         duration: Duration,
         output: &std::path::Path,
-        mut live: Option<&mut airbug::report::live::Run>,
+        mut live: Option<&mut airbug_test::report::live::Run>,
     ) -> Result<crate::profiling::ProfileReport> {
         let _workers = crate::suite_measure::WorkerSession::enter(Some(self.worker_pool.clone()));
         use crate::profiling::{self, ProfileCase, ProfileReport};
@@ -3929,7 +3929,7 @@ impl<'a> Suite<'a> {
     fn run_selected_live(
         &mut self,
         selection: &crate::Selection,
-        mut live: Option<&mut airbug::report::live::Run>,
+        mut live: Option<&mut airbug_test::report::live::Run>,
         test_mode: bool,
     ) -> Result<Run> {
         let _workers = crate::suite_measure::WorkerSession::enter(Some(self.worker_pool.clone()));
@@ -5495,8 +5495,8 @@ impl<'a> Suite<'a> {
         {
             None
         } else {
-            let root = airbug::report::live::project_root()?;
-            let live = airbug::report::live::Run::new(
+            let root = airbug_test::report::live::project_root()?;
+            let live = airbug_test::report::live::Run::new(
                 &root.join("target/airbug-report"),
                 "bench",
                 &self.name,
@@ -5555,7 +5555,7 @@ impl<'a> Suite<'a> {
                 {
                     let root = match history_root.as_ref() {
                         Some(root) => root.join("reports"),
-                        None => airbug::report::live::project_root()?
+                        None => airbug_test::report::live::project_root()?
                             .join("target/airbug-bench/reports"),
                     };
                     std::fs::create_dir_all(&root)?;

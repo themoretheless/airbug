@@ -11,7 +11,7 @@ Local developer toolkit (not hosted SaaS). Domains live in folders; packages are
 | `cargo-airbug` | `cli` | Runs tests in-process (`airbug-testrun`); hands `serve` / `up` / `status` to the hub and `bench` to the bench CLI |
 | `airbug-mon` | `mon/src/main.rs` | Channels + sampler + SQLite writer; egui `MonApp` behind the `gui` feature |
 
-Libraries (`airbug`, `airbug-bench`, `airbug-err`, `airbug-otel`) expose builders/traits; they do not install a global `tracing` subscriber (`airbug-otel` provides an opt-in `TracingOtelLayer` via `airbug_otel::tracing_layer()`). `airbug-dashboard` is the opt-in application facade: it installs the OTel providers plus `airbug-err`, and adds a `tracing` bridge layer when the process has no global subscriber yet.
+Libraries (`airbug-test`, `airbug-bench`, `airbug-err`, `airbug-otel`) expose builders/traits; they do not install a global `tracing` subscriber (`airbug-otel` provides an opt-in `TracingOtelLayer` via `airbug_otel::tracing_layer()`). `airbug-dashboard` is the opt-in application facade: it installs the OTel providers plus `airbug-err`, and adds a `tracing` bridge layer when the process has no global subscriber yet.
 
 ## Error conventions
 

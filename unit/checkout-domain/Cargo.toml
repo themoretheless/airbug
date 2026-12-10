@@ -14,7 +14,7 @@ publish = false
 default = ["macros"]
 # Mirrors airbug's own feature, so enabling macros on airbug does not get forced
 # on by this crate through feature unification.
-macros = ["dep:airbug", "airbug/macros"]
+macros = ["dep:airbug-test", "airbug-test/macros"]
 
 [dependencies]
-airbug = { path = "..", default-features = false, optional = true }
+airbug-test = { path = "..", default-features = false, optional = true }

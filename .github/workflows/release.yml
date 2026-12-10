@@ -8,7 +8,7 @@ on:
         required: true
         type: choice
         options:
-          - airbug
+          - airbug-test
           - airbug-bench
           - airbug-err
           - airbug-otel
@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           expected="${{ inputs.version }}"
           case "${{ inputs.package }}" in
-            airbug) pkgs="airbug airbug-macros" ;;
+            airbug-test) pkgs="airbug-test airbug-macros" ;;
             airbug-bench) pkgs="airbug-bench airbug-bench-macros cargo-airbug-bench" ;;
             airbug-err|airbug-otel|airbug-dashboard|airbug-mon|airbug-hub|airbug-run|airbug-containers) pkgs="${{ inputs.package }}" ;;
             *) echo "unknown package"; exit 1 ;;

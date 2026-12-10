@@ -7,11 +7,11 @@ This pilot exercises a separate domain crate (`unit/checkout-domain`, package
 database, or broker is contacted.
 
 `airbug-checkout-domain` uses ordinary traits, structs, and `Result`. Optional
-`cfg_attr(feature = "macros", airbug::mock)` attributes generate thread-safe mocks
+`cfg_attr(feature = "macros", airbug_test::mock)` attributes generate thread-safe mocks
 when the `macros` feature is enabled while allowing dependency-free builds without it.
 
 `tests/service_pilot.rs` extends the pilot beyond basic mocks to cover generic and
-associated-type traits (`#[airbug::mock]`), `CallSequence` admission order,
+associated-type traits (`#[airbug_test::mock]`), `CallSequence` admission order,
 `CompletionBarrier` concurrent worker coordination, `FixtureContext` + `#[derive(Generate)]`,
 `Prop::for_all_shrunk`, `Snapshots` (`UpdateMode::InlineSource` and JSON), and `SoftAssert`.
 
@@ -87,8 +87,8 @@ Use a new sequence for each test/phase; ordered counts cannot be reset.
 ## Run
 
 ```text
-cargo test -p airbug --all-features --test service_pilot --test checkout_pilot --test checkout_native --test order
-cargo run -p airbug --features macros --example checkout_pilot -- success
-cargo run -p airbug --features macros --example checkout_pilot -- decline
-cargo run -p airbug --features macros --example checkout_pilot -- store-failure
+cargo test -p airbug-test --all-features --test service_pilot --test checkout_pilot --test checkout_native --test order
+cargo run -p airbug-test --features macros --example checkout_pilot -- success
+cargo run -p airbug-test --features macros --example checkout_pilot -- decline
+cargo run -p airbug-test --features macros --example checkout_pilot -- store-failure
 ```
