@@ -719,9 +719,22 @@ pub(crate) fn execute() -> Result<i32> {
         Action::List { run, filter, json } => {
             let r = load(run)?;
             if json {
+                // Group observations once: scanning them for every case is
+                // O(cases × observations) on large runs.
+                let mut grouped: std::collections::HashMap<&str, Vec<&Observation>> =
+                    std::collections::HashMap::new();
+                for observation in &r.observations {
+                    grouped
+                        .entry(observation.case.as_str())
+                        .or_default()
+                        .push(observation);
+                }
                 let mut rows = vec![];
                 for c in r.cases.iter().filter(|c| c.id.contains(&filter)) {
-                    let obs: Vec<_> = r.observations.iter().filter(|o| o.case == c.id).collect();
+                    let obs = grouped
+                        .get(c.id.as_str())
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
                     let available = obs
                         .iter()
                         .filter(|o| o.availability == Availability::Available)
@@ -883,28 +896,33 @@ pub(crate) fn execute() -> Result<i32> {
                         "no benchmark cases or metrics match the comparison filters",
                     ));
                 }
-                r.observations.retain(|o| {
-                    r.cases
-                        .iter()
-                        .any(|c| c.id == o.case && c.metrics.iter().any(|m| m.id == o.metric))
-                });
-                r.worker_allocations.retain(|w| {
-                    r.observations.iter().any(|o| {
-                        o.case == w.case
-                            && o.variant == w.variant
-                            && o.process == w.process
-                            && o.sequence == w.sequence
-                            && o.metric == "wall"
+                // Membership sets keep the filter linear: scanning every case or
+                // observation per retained record is O(records × run) on large runs.
+                let allowed: std::collections::HashSet<(&str, &str)> = r
+                    .cases
+                    .iter()
+                    .flat_map(|c| {
+                        c.metrics
+                            .iter()
+                            .map(move |m| (c.id.as_str(), m.id.as_str()))
                     })
+                    .collect();
+                r.observations
+                    .retain(|o| allowed.contains(&(o.case.as_str(), o.metric.as_str())));
+                let samples: std::collections::HashSet<(&str, &str, u32, u64)> = r
+                    .observations
+                    .iter()
+                    .filter(|o| o.metric == "wall")
+                    .map(|o| (o.case.as_str(), o.variant.as_str(), o.process, o.sequence))
+                    .collect();
+                let enclosing = |case: &str, variant: &str, process: u32, sequence: u64| {
+                    samples.contains(&(case, variant, process, sequence))
+                };
+                r.worker_allocations.retain(|w| {
+                    enclosing(w.case.as_str(), w.variant.as_str(), w.process, w.sequence)
                 });
                 r.worker_timings.retain(|w| {
-                    r.observations.iter().any(|o| {
-                        o.case == w.case
-                            && o.variant == w.variant
-                            && o.process == w.process
-                            && o.sequence == w.sequence
-                            && o.metric == "wall"
-                    })
+                    enclosing(w.case.as_str(), w.variant.as_str(), w.process, w.sequence)
                 });
                 r.validate()?;
                 Ok(r)
