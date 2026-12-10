@@ -3,7 +3,7 @@ use crate::{
     analysis::{Comparison, median},
     viz::{self, charts},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -66,14 +66,25 @@ fn throughput_impl(
     format: Option<BytesFormat>,
     process: Option<u32>,
 ) -> Result<Vec<ThroughputSeries>> {
+    let mut index: Option<HashMap<(&str, &str), Vec<&crate::Observation>>> = None;
     let mut series = Vec::new();
     for c in &run.cases {
         let counters = work_counters(c)?;
+        if counters.is_empty() {
+            continue;
+        }
+        // Only runs that declare useful work need the index.
+        let grouped = index.get_or_insert_with(|| run.observations_by_case_metric());
         for (unit, count) in counters {
             let mut groups: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
-            for o in run.observations.iter().filter(|o| {
-                o.case == c.id && o.metric == "wall" && process.is_none_or(|p| o.process == p)
-            }) {
+            for o in grouped
+                .get(&(c.id.as_str(), "wall"))
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .filter(|o| process.is_none_or(|p| o.process == p))
+            {
                 o.validate_work_totals(c)?;
                 if let Some(n) = o.number()?.filter(|n| *n > 0.) {
                     let total = match count {
@@ -231,13 +242,16 @@ fn markdown_impl(run: &Run, format: Option<BytesFormat>) -> Result<String> {
         escape(&run.id),
         run.status
     );
+    let grouped = run.observations_by_case_metric();
     for c in &run.cases {
         for m in &c.metrics {
             let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
-            for o in run
-                .observations
+            for o in grouped
+                .get(&(c.id.as_str(), m.id.as_str()))
+                .map(Vec::as_slice)
+                .unwrap_or_default()
                 .iter()
-                .filter(|o| o.case == c.id && o.metric == m.id)
+                .copied()
             {
                 groups.entry(&o.variant).or_default().push(o);
             }
@@ -365,8 +379,41 @@ fn html_escape(s: &str) -> String {
     viz::esc(s)
 }
 /// Render the report's small Markdown subset, never arbitrary HTML.
+/// Undo the Markdown cell escaping in one pass. The five entities are disjoint and
+/// none of the replacements creates another entity, so order does not matter.
+fn unescape_cell(cell: &str) -> std::borrow::Cow<'_, str> {
+    if !cell.contains('&') {
+        return std::borrow::Cow::Borrowed(cell);
+    }
+    let mut out = String::with_capacity(cell.len());
+    let mut rest = cell;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        let tail = &rest[index..];
+        let (decoded, len) = if tail.starts_with("&lt;") {
+            ("<", 4)
+        } else if tail.starts_with("&gt;") {
+            (">", 4)
+        } else if tail.starts_with("&#124;") {
+            ("|", 6)
+        } else if tail.starts_with("&#96;") {
+            ("`", 5)
+        } else if tail.starts_with("&amp;") {
+            ("&", 5)
+        } else {
+            out.push('&');
+            rest = &tail[1..];
+            continue;
+        };
+        out.push_str(decoded);
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 pub fn html_fragment(markdown: &str) -> String {
-    let mut body = String::new();
+    let mut body = String::with_capacity(markdown.len() + markdown.len() / 2);
     let mut table = false;
     let mut header = false;
     for line in markdown.lines() {
@@ -381,14 +428,7 @@ pub fn html_fragment(markdown: &str) -> String {
             }
             body.push_str("<tr>");
             for cell in line.trim_matches('|').split('|') {
-                let cell = cell
-                    .trim()
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&#124;", "|")
-                    .replace("&#96;", "`")
-                    .replace("&amp;", "&");
-                let text = html_escape(&cell);
+                let text = html_escape(&unescape_cell(cell.trim()));
                 if header {
                     body.push_str(&format!("<th><button type=\"button\">{text}</button></th>"));
                 } else {
@@ -1443,10 +1483,8 @@ pub struct AssociatedCounter {
     pub operation_mean: f64,
 }
 fn associated_counters(
-    run: &Run,
     case: &crate::Case,
-    variant: &str,
-    process: u32,
+    records: &[&crate::Observation],
 ) -> Result<BTreeMap<String, AssociatedCounter>> {
     let mut units = BTreeMap::new();
     if let (Some(unit), Some(count)) = (
@@ -1465,18 +1503,16 @@ fn associated_counters(
             units.insert(unit.into(), None);
         }
     }
+    let wall_total = case
+        .metrics
+        .iter()
+        .any(|m| m.id == "wall" && m.statistic == "batch_total");
     let mut samples = Vec::new();
-    for o in run.observations.iter().filter(|o| {
-        o.case == case.id && o.metric == "wall" && o.variant == variant && o.process == process
-    }) {
+    for o in records.iter().filter(|o| o.metric == "wall") {
         let Some(time) = o.number()? else {
             return Ok(BTreeMap::new());
         };
-        let normalized = if case
-            .metrics
-            .iter()
-            .any(|m| m.id == "wall" && m.statistic == "batch_total")
-        {
+        let normalized = if wall_total {
             time / o.operations as f64
         } else {
             time
@@ -1530,15 +1566,11 @@ fn associated_counters(
 }
 
 fn worker_counter_summary(
-    all: &[crate::WorkerSlotSample],
-    case: &str,
-    variant: &str,
-    process: u32,
+    records: &[&crate::WorkerSlotSample],
 ) -> Result<BTreeMap<String, AssociatedCounter>> {
-    let mut samples = all
+    let mut samples = records
         .iter()
-        .filter(|s| s.case == case && s.variant == variant && s.process == process)
-        .map(|s| Ok((s.wall_ns.parse::<u128>()? as f64 / s.operations as f64, s)))
+        .map(|s| Ok((s.wall_ns.parse::<u128>()? as f64 / s.operations as f64, *s)))
         .collect::<Result<Vec<_>>>()?;
     samples.sort_by(|a, b| {
         a.0.total_cmp(&b.0)
@@ -1597,17 +1629,13 @@ pub struct AssociatedAllocation {
     pub per_operation: Option<AssociatedCounter>,
 }
 fn associated_allocations(
-    run: &Run,
     case: &crate::Case,
-    variant: &str,
-    process: u32,
+    records: &[&crate::Observation],
 ) -> Result<BTreeMap<String, Option<AssociatedAllocation>>> {
-    let wall: Vec<_> = run
-        .observations
+    let wall: Vec<_> = records
         .iter()
-        .filter(|o| {
-            o.case == case.id && o.metric == "wall" && o.variant == variant && o.process == process
-        })
+        .copied()
+        .filter(|o| o.metric == "wall")
         .collect();
     let wall_total = case
         .metrics
@@ -1632,15 +1660,10 @@ fn associated_allocations(
     });
     let mut result = BTreeMap::new();
     for metric in case.metrics.iter().filter(|m| m.id.starts_with("alloc.")) {
-        let samples: BTreeMap<_, _> = run
-            .observations
+        let samples: BTreeMap<_, _> = records
             .iter()
-            .filter(|o| {
-                o.case == case.id
-                    && o.metric == metric.id
-                    && o.variant == variant
-                    && o.process == process
-            })
+            .copied()
+            .filter(|o| o.metric == metric.id)
             .map(|o| (o.sequence, o))
             .collect();
         if wall.is_empty() || times.len() != wall.len() || samples.len() != wall.len() {
@@ -1760,16 +1783,12 @@ pub struct WorkerAllocationSummary {
     pub allocations: BTreeMap<String, Option<AssociatedAllocation>>,
 }
 fn worker_allocation_summary(
-    run: &Run,
     case: &crate::Case,
     variant: &str,
     process: u32,
+    records: &[&crate::WorkerAllocation],
 ) -> Result<Option<WorkerAllocationSummary>> {
-    let mut workers: Vec<_> = run
-        .worker_allocations
-        .iter()
-        .filter(|w| w.case == case.id && w.variant == variant && w.process == process)
-        .collect();
+    let mut workers: Vec<_> = records.to_vec();
     if workers.is_empty() {
         return Ok(None);
     }
@@ -1827,7 +1846,7 @@ fn worker_allocation_summary(
         fastest: identity(workers[0]),
         slowest: identity(workers[workers.len() - 1]),
         median_samples,
-        allocations: associated_allocations(&view, case, variant, process)?,
+        allocations: associated_allocations(case, &view.observations.iter().collect::<Vec<_>>())?,
     }))
 }
 
@@ -1871,14 +1890,52 @@ pub fn descriptive(run: &Run) -> Result<Vec<DescriptiveRow>> {
         operations: u128,
     }
     let worker_samples = run.worker_slot_samples()?;
+    // Index the records every row needs once. Row-level scans of the whole run are
+    // O(rows × observations) and dominate summary time on large suites.
+    let mut records: HashMap<(&str, &str, u32), Vec<&crate::Observation>> = HashMap::new();
+    for observation in &run.observations {
+        records
+            .entry((
+                observation.case.as_str(),
+                observation.variant.as_str(),
+                observation.process,
+            ))
+            .or_default()
+            .push(observation);
+    }
+    let mut worker_records: HashMap<(&str, &str, u32), Vec<&crate::WorkerSlotSample>> =
+        HashMap::new();
+    for sample in &worker_samples {
+        worker_records
+            .entry((
+                sample.case.as_str(),
+                sample.variant.as_str(),
+                sample.process,
+            ))
+            .or_default()
+            .push(sample);
+    }
+    let mut allocation_records: HashMap<(&str, &str, u32), Vec<&crate::WorkerAllocation>> =
+        HashMap::new();
+    for worker in &run.worker_allocations {
+        allocation_records
+            .entry((
+                worker.case.as_str(),
+                worker.variant.as_str(),
+                worker.process,
+            ))
+            .or_default()
+            .push(worker);
+    }
+    let grouped = run.observations_by_case_metric();
     let mut result = Vec::new();
     for case in &run.cases {
         for metric in &case.metrics {
             let mut groups: BTreeMap<(&str, u32), Group> = BTreeMap::new();
-            for observation in run
-                .observations
-                .iter()
-                .filter(|o| o.case == case.id && o.metric == metric.id)
+            for observation in grouped
+                .get(&(case.id.as_str(), metric.id.as_str()))
+                .map(Vec::as_slice)
+                .unwrap_or_default()
             {
                 let group = groups
                     .entry((&observation.variant, observation.process))
@@ -1928,6 +1985,19 @@ pub fn descriptive(run: &Run) -> Result<Vec<DescriptiveRow>> {
                 } else {
                     None
                 };
+                let identity = (case.id.as_str(), variant, process);
+                let row_records = records
+                    .get(&identity)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let row_workers = worker_records
+                    .get(&identity)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let row_allocations = allocation_records
+                    .get(&identity)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
                 result.push(DescriptiveRow {
                     case: case.id.clone(),
                     metric: metric.id.clone(),
@@ -1939,26 +2009,23 @@ pub fn descriptive(run: &Run) -> Result<Vec<DescriptiveRow>> {
                     operation_weighted_mean,
                     unavailable,
                     associated_counters: if metric.id == "wall" {
-                        associated_counters(run, case, variant, process)?
+                        associated_counters(case, row_records)?
                     } else {
                         BTreeMap::new()
                     },
                     worker_associated_counters: if metric.id == "wall" {
-                        worker_counter_summary(&worker_samples, &case.id, variant, process)?
+                        worker_counter_summary(row_workers)?
                     } else {
                         BTreeMap::new()
                     },
                     associated_allocations: if metric.id == "wall" {
-                        associated_allocations(run, case, variant, process)?
+                        associated_allocations(case, row_records)?
                     } else {
                         BTreeMap::new()
                     },
                     worker_wall_per_operation: if metric.id == "wall" {
-                        let values = worker_samples
+                        let values = row_workers
                             .iter()
-                            .filter(|w| {
-                                w.case == case.id && w.variant == variant && w.process == process
-                            })
                             .map(|w| Ok(w.wall_ns.parse::<u128>()? as f64 / w.operations as f64))
                             .collect::<Result<Vec<_>>>()?;
                         if values.is_empty() {
@@ -1970,15 +2037,7 @@ pub fn descriptive(run: &Run) -> Result<Vec<DescriptiveRow>> {
                         None
                     },
                     worker_operation_weighted_mean: if metric.id == "wall" {
-                        let selected: Vec<_> = worker_samples
-                            .iter()
-                            .filter(|worker| {
-                                worker.case == case.id
-                                    && worker.variant == variant
-                                    && worker.process == process
-                            })
-                            .collect();
-                        let operations = selected.iter().try_fold(0u128, |total, worker| {
+                        let operations = row_workers.iter().try_fold(0u128, |total, worker| {
                             total
                                 .checked_add(worker.operations as u128)
                                 .ok_or_else(|| crate::error("worker operation total overflow"))
@@ -1987,7 +2046,7 @@ pub fn descriptive(run: &Run) -> Result<Vec<DescriptiveRow>> {
                             None
                         } else {
                             Some(
-                                selected
+                                row_workers
                                     .iter()
                                     .map(|worker| {
                                         Ok(worker.wall_ns.parse::<u128>()? as f64
@@ -2002,7 +2061,7 @@ pub fn descriptive(run: &Run) -> Result<Vec<DescriptiveRow>> {
                         None
                     },
                     worker_allocations: if metric.id == "wall" {
-                        worker_allocation_summary(run, case, variant, process)?
+                        worker_allocation_summary(case, variant, process, row_allocations)?
                     } else {
                         None
                     },

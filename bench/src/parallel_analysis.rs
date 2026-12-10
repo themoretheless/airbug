@@ -39,6 +39,43 @@ pub(crate) fn chunks<R: Send>(
     ordered(plans, |(count, rng)| work(count, rng))
 }
 
+/// Whole independent cases per analysis call. Each case keeps its own seeded resample
+/// stream, so distributing cases reproduces every row exactly while the per-case
+/// bootstrap runs on one thread.
+pub(crate) fn case_workers(cases: usize) -> usize {
+    const MIN_CASES: usize = 8;
+    if !cfg!(feature = "parallel-analysis") || cases < MIN_CASES {
+        return 1;
+    }
+    // Cases carry no shared seed state, so use every core the machine offers; the
+    // resample chunks stay capped because each extra worker replays the RNG stream.
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(cases))
+}
+
+/// Render `items` on separate threads and concatenate the pieces in item order.
+/// Rendering cannot fail, so a thread that cannot be spawned falls back to this thread
+/// instead of losing the report.
+pub(crate) fn concat_parallel<T: Sync>(
+    items: &[T],
+    render: impl Fn(&T) -> String + Sync,
+) -> String {
+    const MIN_ITEMS: usize = 256;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(items.len().max(1));
+    if !cfg!(feature = "parallel-analysis") || workers <= 1 || items.len() < MIN_ITEMS {
+        return items.iter().map(render).collect();
+    }
+    let chunk = items.len().div_ceil(workers);
+    let jobs: Vec<&[T]> = items.chunks(chunk).collect();
+    match ordered(jobs, |job| -> crate::Result<String> {
+        Ok(job.iter().map(&render).collect())
+    }) {
+        Ok(parts) => parts.concat(),
+        Err(_) => items.iter().map(render).collect(),
+    }
+}
+
 pub(crate) fn density_workers(points: usize, samples: usize) -> usize {
     if !cfg!(feature = "parallel-analysis")
         || points < 64

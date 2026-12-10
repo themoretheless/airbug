@@ -251,6 +251,22 @@ impl Run {
             notes: vec![],
         }
     }
+    /// Observations grouped by `(case, metric)` in run order. Report tables and analysis
+    /// iterate every case/metric pair; scanning all observations per pair is
+    /// O(cases × observations) and dominates large runs.
+    pub(crate) fn observations_by_case_metric(
+        &self,
+    ) -> std::collections::HashMap<(&str, &str), Vec<&Observation>> {
+        let mut grouped: std::collections::HashMap<(&str, &str), Vec<&Observation>> =
+            std::collections::HashMap::with_capacity(self.cases.len().max(1));
+        for observation in &self.observations {
+            grouped
+                .entry((observation.case.as_str(), observation.metric.as_str()))
+                .or_default()
+                .push(observation);
+        }
+        grouped
+    }
     pub fn validate(&self) -> Result<()> {
         if self.schema != SCHEMA {
             return Err(error(format!("unsupported schema {}", self.schema)));
@@ -271,9 +287,11 @@ impl Run {
             }
             return Err(error("run has no cases"));
         }
-        let mut cases = BTreeMap::new();
+        // Lookups below run once per observation: hashing the key beats O(log n)
+        // string comparisons in a tree on large runs.
+        let mut cases = std::collections::HashMap::with_capacity(self.cases.len());
         for c in &self.cases {
-            if c.id.is_empty() || cases.insert(&c.id, c).is_some() {
+            if c.id.is_empty() || cases.insert(c.id.as_str(), c).is_some() {
                 return Err(error("empty/duplicate case ID"));
             }
             for (key, domain) in &c.contract {
@@ -307,10 +325,25 @@ impl Run {
                 }
             }
         }
-        let mut unique = BTreeSet::new();
+        // Identity keys are interned to integer ids: hashing three strings for every
+        // observation is the largest remaining validation cost on large runs.
+        let mut unique = std::collections::HashSet::new();
+        let mut variant_ids: std::collections::HashMap<&str, u32> =
+            std::collections::HashMap::new();
+        let mut metric_ids: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+        let mut case_index: std::collections::HashMap<&str, u32> =
+            std::collections::HashMap::with_capacity(cases.len());
+        for (index, c) in self.cases.iter().enumerate() {
+            case_index.insert(c.id.as_str(), index as u32);
+        }
+        let complete = self.status == Status::Complete;
+        let mut processes: std::collections::HashMap<(u32, u32), BTreeSet<u32>> =
+            std::collections::HashMap::new();
+        let mut seen: std::collections::HashMap<(u32, u32, u32), BTreeSet<u32>> =
+            std::collections::HashMap::new();
         for o in &self.observations {
             let c = cases
-                .get(&o.case)
+                .get(o.case.as_str())
                 .ok_or_else(|| error("observation refers to unknown case"))?;
             if !c.metrics.iter().any(|m| m.id == o.metric)
                 || o.variant.is_empty()
@@ -318,8 +351,24 @@ impl Run {
             {
                 return Err(error("invalid observation identity or operations"));
             }
-            if !unique.insert((&o.case, &o.metric, &o.variant, o.process, o.sequence)) {
+            let next_variant = variant_ids.len() as u32;
+            let variant = *variant_ids
+                .entry(o.variant.as_str())
+                .or_insert(next_variant);
+            let next_metric = metric_ids.len() as u32;
+            let metric = *metric_ids.entry(o.metric.as_str()).or_insert(next_metric);
+            let case = case_index[o.case.as_str()];
+            if !unique.insert((case, metric, variant, o.process, o.sequence)) {
                 return Err(error("duplicate observation"));
+            }
+            if complete {
+                processes
+                    .entry((case, variant))
+                    .or_default()
+                    .insert(o.process);
+                seen.entry((case, variant, o.process))
+                    .or_default()
+                    .insert(metric);
             }
             if o.number()?.is_some_and(|n| n < 0.0)
                 && (o.metric == "wall"
@@ -336,11 +385,11 @@ impl Run {
             }
             o.validate_work_totals(c)?;
         }
-        crate::worker_timing::validate(self)?;
+        crate::worker_timing::validate(self, &cases)?;
         let mut worker_ids = BTreeSet::new();
         for w in &self.worker_allocations {
             let case = cases
-                .get(&w.case)
+                .get(w.case.as_str())
                 .ok_or_else(|| error("worker allocation refers to unknown case"))?;
             let workers: u64 = case
                 .contract
@@ -380,28 +429,25 @@ impl Run {
                     .parse::<u128>()?;
             }
         }
-        self.validate_worker_aggregates()?;
-        if self.status == Status::Complete {
-            let variants: BTreeSet<_> = self.observations.iter().map(|o| &o.variant).collect();
-            for c in &self.cases {
+        self.validate_worker_aggregates(&cases)?;
+        if complete {
+            // The same pass that validated identities grouped every observation; no
+            // second scan of the run is needed.
+            let variants: BTreeSet<&str> = variant_ids.keys().copied().collect();
+            for (index, c) in self.cases.iter().enumerate() {
+                let index = index as u32;
                 for variant in &variants {
-                    let processes: BTreeSet<_> = self
-                        .observations
-                        .iter()
-                        .filter(|o| o.case == c.id && &o.variant == *variant)
-                        .map(|o| o.process)
-                        .collect();
-                    if processes.is_empty() {
+                    let variant_id = variant_ids[variant];
+                    let Some(present) = processes.get(&(index, variant_id)) else {
                         return Err(error("complete run missing case variant"));
-                    }
-                    for process in processes {
+                    };
+                    for process in present {
                         for m in &c.metrics {
-                            if !self.observations.iter().any(|o| {
-                                o.case == c.id
-                                    && o.metric == m.id
-                                    && &o.variant == *variant
-                                    && o.process == process
-                            }) {
+                            let covered = metric_ids.get(m.id.as_str()).is_some_and(|metric| {
+                                seen.get(&(index, variant_id, *process))
+                                    .is_some_and(|ids| ids.contains(metric))
+                            });
+                            if !covered {
                                 return Err(error("complete run missing process metric"));
                             }
                         }
@@ -414,13 +460,27 @@ impl Run {
         }
         Ok(())
     }
-    fn validate_worker_aggregates(&self) -> Result<()> {
+    fn validate_worker_aggregates(
+        &self,
+        cases: &std::collections::HashMap<&str, &Case>,
+    ) -> Result<()> {
+        // Runs without worker records skip the per-observation bookkeeping entirely; a
+        // case that requires the records still has to fail when they are missing.
+        if self.worker_allocations.is_empty()
+            && !self.cases.iter().any(|case| {
+                case.contract
+                    .get("alloc.worker_records")
+                    .is_some_and(|value| value == "wave-v1")
+            })
+        {
+            return Ok(());
+        }
         fn add(a: u128, b: u128) -> Result<u128> {
             a.checked_add(b)
                 .ok_or_else(|| error("worker aggregate overflow"))
         }
         for wall in self.observations.iter().filter(|o| o.metric == "wall") {
-            let case = self.cases.iter().find(|c| c.id == wall.case).unwrap();
+            let case = cases.get(wall.case.as_str()).unwrap();
             let mut waves: BTreeMap<u64, Vec<&WorkerAllocation>> = BTreeMap::new();
             for worker in self.worker_allocations.iter().filter(|w| {
                 w.case == wall.case

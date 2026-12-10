@@ -538,7 +538,25 @@ pub fn fit_with_distribution(samples: &[Sample], config: &Config) -> Result<(Fit
     let (fit, draws) = fit_impl(samples, config, true)?;
     Ok((fit, draws.unwrap()))
 }
+/// Paired-bootstrap fit for a caller that already distributes work over threads: the
+/// resamples stay on this thread when `max_workers` is one.
+pub(crate) fn fit_capture_limited(
+    samples: &[Sample],
+    config: &Config,
+    capture: bool,
+    max_workers: usize,
+) -> Result<(Fit, Option<Vec<f64>>)> {
+    fit_impl_limited(samples, config, capture, max_workers)
+}
 fn fit_impl(samples: &[Sample], config: &Config, capture: bool) -> Result<(Fit, Option<Vec<f64>>)> {
+    fit_impl_limited(samples, config, capture, usize::MAX)
+}
+fn fit_impl_limited(
+    samples: &[Sample],
+    config: &Config,
+    capture: bool,
+    max_workers: usize,
+) -> Result<(Fit, Option<Vec<f64>>)> {
     config.validate()?;
     if samples.len() < 2
         || samples
@@ -603,7 +621,8 @@ fn fit_impl(samples: &[Sample], config: &Config, capture: bool) -> Result<(Fit, 
         }
         Ok(())
     };
-    let workers = crate::parallel_analysis::workers(config.resamples, samples.len());
+    let workers =
+        crate::parallel_analysis::workers(config.resamples, samples.len()).min(max_workers);
     if workers == 1 {
         draw(
             config.resamples,

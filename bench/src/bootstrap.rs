@@ -200,7 +200,6 @@ fn median(values: &mut [f64]) -> f64 {
     let (value, next) = order_pair(values, lower, fraction);
     value * (1.0 - fraction) + next * fraction
 }
-
 fn statistics(values: &mut [f64], differences: &mut Vec<f64>) -> [f64; 4] {
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     let sd = deviation(values, mean);
@@ -209,7 +208,6 @@ fn statistics(values: &mut [f64], differences: &mut Vec<f64>) -> [f64; 4] {
     differences.extend(values.iter().map(|x| (x - center).abs()));
     [mean, center, sd, median(differences) * 1.4826]
 }
-
 pub(crate) fn draw_index(rng: &mut Seeded, length: usize) -> usize {
     let n = length as u64;
     let threshold = n.wrapping_neg() % n;
@@ -220,6 +218,7 @@ pub(crate) fn draw_index(rng: &mut Seeded, length: usize) -> usize {
         }
     }
 }
+
 /// Bootstrap draws in original units, aligned by resample index.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Distributions {
@@ -259,6 +258,14 @@ fn estimate_impl(
     config: &Config,
     capture: bool,
 ) -> Result<(Estimates, Option<Distributions>)> {
+    estimate_impl_limited(values, config, capture, usize::MAX)
+}
+fn estimate_impl_limited(
+    values: &[f64],
+    config: &Config,
+    capture: bool,
+    max_workers: usize,
+) -> Result<(Estimates, Option<Distributions>)> {
     config.validate()?;
     if values.len() < 2 || values.iter().any(|v| !v.is_finite()) {
         return Err(error("bootstrap needs at least two finite observations"));
@@ -278,7 +285,8 @@ fn estimate_impl(
     for distribution in &mut distributions {
         *distribution = resample_buffer(config.resamples)?;
     }
-    let workers = crate::parallel_analysis::workers(config.resamples, values.len());
+    let workers =
+        crate::parallel_analysis::workers(config.resamples, values.len()).min(max_workers);
     if workers == 1 {
         let mut rng = Seeded::new(config.seed);
         let mut sample = vec![0.0; values.len()];
@@ -573,37 +581,55 @@ pub fn analyze_with_case_configs(
     analyze_impl(run, fallback, overrides, capture_distributions)
 }
 
-fn analyze_impl(
-    run: &Run,
+/// Independent cases keep their own seeded resample streams, so distributing whole
+/// cases over threads reproduces each row exactly while the per-case bootstrap runs
+/// without nested workers. Rows stay in case order.
+fn analyze_rows(
     config: &Config,
     overrides: &BTreeMap<String, Config>,
     capture: bool,
-) -> Result<Report> {
-    run.validate()?;
-    config.validate()?;
-    if run.status != Status::Complete {
-        return Err(error("bootstrap requires a complete run"));
+    grouped: &std::collections::HashMap<(&str, &str), Vec<&crate::Observation>>,
+    cases: &[crate::Case],
+) -> Result<Vec<Row>> {
+    let workers = crate::parallel_analysis::case_workers(cases.len());
+    if workers == 1 {
+        let all: Vec<&crate::Case> = cases.iter().collect();
+        return analyze_case_chunk(config, overrides, capture, grouped, &all, usize::MAX);
     }
-    for (case, settings) in overrides {
-        if !run.cases.iter().any(|entry| entry.id == *case) {
-            return Err(error(format!(
-                "bootstrap settings refer to unknown case: {case}"
-            )));
-        }
-        settings.validate()?;
-    }
+    let chunk = cases.len().div_ceil(workers);
+    let chunks: Vec<Vec<&crate::Case>> = cases
+        .chunks(chunk)
+        .map(|chunk| chunk.iter().collect())
+        .collect();
     let mut rows = Vec::new();
-    for case in &run.cases {
+    for part in crate::parallel_analysis::ordered(chunks, |chunk| {
+        analyze_case_chunk(config, overrides, capture, grouped, &chunk, 1)
+    })? {
+        rows.extend(part);
+    }
+    Ok(rows)
+}
+
+fn analyze_case_chunk(
+    config: &Config,
+    overrides: &BTreeMap<String, Config>,
+    capture: bool,
+    grouped: &std::collections::HashMap<(&str, &str), Vec<&crate::Observation>>,
+    cases: &[&crate::Case],
+    max_workers: usize,
+) -> Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for case in cases {
         let config = overrides.get(&case.id).unwrap_or(config);
         for metric in &case.metrics {
             let mut variants: BTreeMap<&str, BTreeMap<u32, Vec<f64>>> = BTreeMap::new();
             let mut batches: BTreeMap<&str, BTreeMap<u32, Vec<crate::regression::Sample>>> =
                 BTreeMap::new();
             let mut missing = std::collections::BTreeSet::new();
-            for observation in run
-                .observations
-                .iter()
-                .filter(|o| o.case == case.id && o.metric == metric.id)
+            for observation in grouped
+                .get(&(case.id.as_str(), metric.id.as_str()))
+                .map(Vec::as_slice)
+                .unwrap_or_default()
             {
                 let process = variants
                     .entry(&observation.variant)
@@ -653,13 +679,13 @@ fn analyze_impl(
                                     .iter()
                                     .any(|s| s.operations != samples[0].operations)
                             {
-                                let (fit, slope_distribution) = if capture {
-                                    let (fit, draws) =
-                                        crate::regression::fit_with_distribution(samples, config)?;
-                                    (fit, Some(draws))
-                                } else {
-                                    (crate::regression::fit(samples, config)?, None)
-                                };
+                                let (fit, slope_distribution) =
+                                    crate::regression::fit_capture_limited(
+                                        samples,
+                                        config,
+                                        capture,
+                                        max_workers,
+                                    )?;
                                 regressions.push(ProcessRegression {
                                     process,
                                     presentation: None,
@@ -672,7 +698,8 @@ fn analyze_impl(
                     }
                 }
                 let (estimates, distributions) = if valid {
-                    let (estimates, distributions) = estimate_impl(&values, config, capture)?;
+                    let (estimates, distributions) =
+                        estimate_impl_limited(&values, config, capture, max_workers)?;
                     (Some(estimates), distributions)
                 } else {
                     (None, None)
@@ -716,6 +743,30 @@ fn analyze_impl(
             }
         }
     }
+    Ok(rows)
+}
+
+fn analyze_impl(
+    run: &Run,
+    config: &Config,
+    overrides: &BTreeMap<String, Config>,
+    capture: bool,
+) -> Result<Report> {
+    run.validate()?;
+    config.validate()?;
+    if run.status != Status::Complete {
+        return Err(error("bootstrap requires a complete run"));
+    }
+    for (case, settings) in overrides {
+        if !run.cases.iter().any(|entry| entry.id == *case) {
+            return Err(error(format!(
+                "bootstrap settings refer to unknown case: {case}"
+            )));
+        }
+        settings.validate()?;
+    }
+    let grouped = run.observations_by_case_metric();
+    let rows = analyze_rows(config, overrides, capture, &grouped, &run.cases)?;
     Ok(Report {
         presentation: Vec::new(),
         case_configs: overrides.clone(),
@@ -923,11 +974,10 @@ pub fn html_with_case_scales(
     override_scale: Option<crate::viz::charts::AxisScale>,
     scales: &BTreeMap<String, crate::viz::charts::AxisScale>,
 ) -> String {
-    let mut charts: String = report
-        .rows
-        .iter()
-        .filter_map(|row| {
-            row.outliers.as_ref().map(|outliers| {
+    let mut charts = crate::parallel_analysis::concat_parallel(&report.rows, |row| {
+        row.outliers
+            .as_ref()
+            .map(|outliers| {
                 crate::outliers::figure(
                     outliers,
                     &format!(
@@ -937,97 +987,102 @@ pub fn html_with_case_scales(
                     &row.unit,
                 )
             })
-        })
-        .collect();
-    for row in &report.rows {
-        if let (Some(draws), Some(estimates)) = (&row.distributions, &row.estimates) {
-            for (name, values, estimate) in [
-                ("mean", &draws.mean, &estimates.mean),
-                ("median", &draws.median, &estimates.median),
-                (
-                    "standard deviation",
-                    &draws.standard_deviation,
-                    &estimates.standard_deviation,
-                ),
-                (
-                    "MAD",
-                    &draws.median_absolute_deviation,
-                    &estimates.median_absolute_deviation,
-                ),
-            ] {
-                let title = format!(
-                    "{} / {} / {} bootstrap {} ({})",
-                    row.case, row.metric, row.variant, name, row.resampling_unit
-                );
-                match crate::density::estimate_figure(values, estimate, &title, &row.unit) {
-                    Ok(chart) => charts.push_str(&chart),
-                    Err(err) => charts.push_str(&format!(
-                        "<p>{}: distribution unavailable: {}</p>",
-                        crate::report::escape(&title),
-                        crate::report::escape(&err.to_string())
-                    )),
+            .unwrap_or_default()
+    });
+    charts.push_str(&crate::parallel_analysis::concat_parallel(
+        &report.rows,
+        |row| {
+            let mut out = String::new();
+            if let (Some(draws), Some(estimates)) = (&row.distributions, &row.estimates) {
+                for (name, values, estimate) in [
+                    ("mean", &draws.mean, &estimates.mean),
+                    ("median", &draws.median, &estimates.median),
+                    (
+                        "standard deviation",
+                        &draws.standard_deviation,
+                        &estimates.standard_deviation,
+                    ),
+                    (
+                        "MAD",
+                        &draws.median_absolute_deviation,
+                        &estimates.median_absolute_deviation,
+                    ),
+                ] {
+                    let title = format!(
+                        "{} / {} / {} bootstrap {} ({})",
+                        row.case, row.metric, row.variant, name, row.resampling_unit
+                    );
+                    match crate::density::estimate_figure(values, estimate, &title, &row.unit) {
+                        Ok(chart) => out.push_str(&chart),
+                        Err(err) => out.push_str(&format!(
+                            "<p>{}: distribution unavailable: {}</p>",
+                            crate::report::escape(&title),
+                            crate::report::escape(&err.to_string())
+                        )),
+                    }
                 }
             }
-        }
-        if let Some(outliers) = &row.outliers {
-            let values: Vec<_> = outliers.points.iter().map(|point| point.value).collect();
-            let label = format!(
-                "{} / {} / {} ({}) density",
-                row.case, row.metric, row.variant, row.resampling_unit
-            );
-            charts.push_str(&density_chart(
-                &[crate::density::Series {
-                    label: &row.resampling_unit,
-                    values: &values,
-                }],
-                &label,
-                &row.unit,
-            ));
-        }
-        for regression in &row.regressions {
-            if let Some(draws) = &regression.slope_distribution {
+            if let Some(outliers) = &row.outliers {
+                let values: Vec<_> = outliers.points.iter().map(|point| point.value).collect();
+                let label = format!(
+                    "{} / {} / {} ({}) density",
+                    row.case, row.metric, row.variant, row.resampling_unit
+                );
+                out.push_str(&density_chart(
+                    &[crate::density::Series {
+                        label: &row.resampling_unit,
+                        values: &values,
+                    }],
+                    &label,
+                    &row.unit,
+                ));
+            }
+            for regression in &row.regressions {
+                if let Some(draws) = &regression.slope_distribution {
+                    let title = format!(
+                        "{} / {} / {} / process {} bootstrap slope",
+                        row.case, row.metric, row.variant, regression.process
+                    );
+                    match crate::density::estimate_figure(
+                        draws,
+                        &regression.fit.slope,
+                        &title,
+                        &format!("{}/operation", row.unit),
+                    ) {
+                        Ok(chart) => out.push_str(&chart),
+                        Err(err) => out.push_str(&format!(
+                            "<p>{}: distribution unavailable: {}</p>",
+                            crate::report::escape(&title),
+                            crate::report::escape(&err.to_string())
+                        )),
+                    }
+                }
                 let title = format!(
-                    "{} / {} / {} / process {} bootstrap slope",
+                    "{} / {} / {} / process {} regression",
                     row.case, row.metric, row.variant, regression.process
                 );
-                match crate::density::estimate_figure(
-                    draws,
-                    &regression.fit.slope,
-                    &title,
-                    &format!("{}/operation", row.unit),
-                ) {
-                    Ok(chart) => charts.push_str(&chart),
-                    Err(err) => charts.push_str(&format!(
-                        "<p>{}: distribution unavailable: {}</p>",
-                        crate::report::escape(&title),
-                        crate::report::escape(&err.to_string())
-                    )),
-                }
+                let chart = match &regression.presentation {
+                    Some(presentation) => presentation
+                        .figure(&regression.samples, &regression.fit, "process", &title)
+                        .unwrap_or_else(|err| {
+                            format!(
+                                "<p>{}: saved regression display unavailable: {}</p>",
+                                crate::report::escape(&title),
+                                crate::report::escape(&err.to_string()),
+                            )
+                        }),
+                    None => crate::regression::figure(
+                        &regression.samples,
+                        &regression.fit,
+                        &title,
+                        &row.unit,
+                    ),
+                };
+                out.push_str(&chart);
             }
-            let title = format!(
-                "{} / {} / {} / process {} regression",
-                row.case, row.metric, row.variant, regression.process
-            );
-            let chart = match &regression.presentation {
-                Some(presentation) => presentation
-                    .figure(&regression.samples, &regression.fit, "process", &title)
-                    .unwrap_or_else(|err| {
-                        format!(
-                            "<p>{}: saved regression display unavailable: {}</p>",
-                            crate::report::escape(&title),
-                            crate::report::escape(&err.to_string()),
-                        )
-                    }),
-                None => crate::regression::figure(
-                    &regression.samples,
-                    &regression.fit,
-                    &title,
-                    &row.unit,
-                ),
-            };
-            charts.push_str(&chart);
-        }
-    }
+            out
+        },
+    ));
     charts.push_str(&violin_charts_with_case_scales(
         report,
         override_scale,

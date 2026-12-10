@@ -2,13 +2,25 @@
 use crate::{Availability, Result, Run, WorkerTiming, error};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) fn validate(run: &Run) -> Result<()> {
+pub(crate) fn validate(
+    run: &Run,
+    cases: &std::collections::HashMap<&str, &crate::Case>,
+) -> Result<()> {
+    // Runs without worker timing records skip the per-observation bookkeeping; a case
+    // that requires the records still has to fail when they are missing.
+    if run.worker_timings.is_empty()
+        && !run.cases.iter().any(|case| {
+            case.contract
+                .get("threads.timing_records")
+                .is_some_and(|value| value == "wave-v1")
+        })
+    {
+        return Ok(());
+    }
     let mut ids = BTreeSet::new();
     for worker in &run.worker_timings {
-        let case = run
-            .cases
-            .iter()
-            .find(|c| c.id == worker.case)
+        let case = cases
+            .get(worker.case.as_str())
             .ok_or_else(|| error("worker timing refers to unknown case"))?;
         let count: u64 = case
             .contract
@@ -55,7 +67,7 @@ pub(crate) fn validate(run: &Run) -> Result<()> {
         }) {
             waves.entry(worker.wave).or_default().push(worker);
         }
-        let case = run.cases.iter().find(|c| c.id == wall.case).unwrap();
+        let case = cases.get(wall.case.as_str()).unwrap();
         if waves.is_empty() {
             if case
                 .contract

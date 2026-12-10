@@ -89,12 +89,22 @@ pub(crate) fn values(
     metric: &Metric,
     variant: &str,
 ) -> Result<BTreeMap<u32, (Option<u32>, f64)>> {
-    let mut groups: BTreeMap<u32, (Option<u32>, Vec<f64>)> = BTreeMap::new();
-    for o in run
+    let selected: Vec<&crate::Observation> = run
         .observations
         .iter()
-        .filter(|o| o.case == case && o.metric == metric.id && o.variant == variant)
-    {
+        .filter(|o| o.case == case && o.metric == metric.id)
+        .collect();
+    values_in(&selected, metric, variant)
+}
+
+/// Median per process for one variant of the records already selected for a case metric.
+pub(crate) fn values_in(
+    records: &[&crate::Observation],
+    metric: &Metric,
+    variant: &str,
+) -> Result<BTreeMap<u32, (Option<u32>, f64)>> {
+    let mut groups: BTreeMap<u32, (Option<u32>, Vec<f64>)> = BTreeMap::new();
+    for o in records.iter().filter(|o| o.variant == variant) {
         if o.availability != Availability::Available {
             return Err(error("metric has unavailable observations"));
         }
@@ -206,6 +216,10 @@ fn compare_impl(
         .sum::<usize>()
         .max(1);
     let corrected = alpha / family as f64;
+    // Group both runs once: scanning all observations per case/metric pair is
+    // O(pairs × observations) on large runs.
+    let baseline_index = a.observations_by_case_metric();
+    let other_index = other.observations_by_case_metric();
     let mut result = vec![];
     for c in &a.cases {
         for m in &c.metrics {
@@ -223,13 +237,21 @@ fn compare_impl(
                 decision: Decision::Inconclusive,
                 note: String::new(),
             };
-            let va = values(
-                a,
-                &c.id,
+            let empty = Vec::new();
+            let va = values_in(
+                baseline_index
+                    .get(&(c.id.as_str(), m.id.as_str()))
+                    .unwrap_or(&empty),
                 m,
                 if b.is_some() { "candidate" } else { "baseline" },
             );
-            let vb = values(other, &c.id, m, "candidate");
+            let vb = values_in(
+                other_index
+                    .get(&(c.id.as_str(), m.id.as_str()))
+                    .unwrap_or(&empty),
+                m,
+                "candidate",
+            );
             let (va, vb) = match (va, vb) {
                 (Ok(a), Ok(b)) => (a, b),
                 (a, b) => {
