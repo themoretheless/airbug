@@ -4,6 +4,10 @@
 //! `CompletionBarrier`, `FixtureContext` + `Generate`, `Prop::for_all_shrunk`,
 //! `Snapshots` (`UpdateMode::InlineSource`), and `SoftAssert`.
 
+use airbug_checkout_domain::{
+    Checkout, CheckoutError, Failure, MockEvents, MockOrders, MockPayments, OrderPlaced,
+    OrderRequest, SavedOrder,
+};
 use airbug_test::checks::SoftAssert;
 use airbug_test::fixture::{FixtureContext, Generate as _, GenerationError};
 use airbug_test::native::TempDir;
@@ -12,10 +16,6 @@ use airbug_test::prop::{Prop, PropError};
 use airbug_test::snapshot::{Snapshots, UpdateMode};
 use airbug_test::strategy::Strategy;
 use airbug_test::verify::{VerifyMocks, with_mocks};
-use airbug_checkout_domain::{
-    Checkout, CheckoutError, Failure, MockEvents, MockOrders, MockPayments, OrderPlaced,
-    OrderRequest, SavedOrder,
-};
 use std::{thread, time::Duration};
 
 #[derive(Debug, Clone, airbug_test::Generate)]

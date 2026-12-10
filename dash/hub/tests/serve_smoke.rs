@@ -620,7 +620,7 @@ fn rerun_failed_tests(port: u16, run_id: &str) {
 }
 
 fn write_fixture(root: &Path) {
-    let unit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../unit");
+    let unit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test");
     std::fs::create_dir_all(root.join("src")).unwrap();
     // Start from the workspace lockfile so the fixture resolves the same versions offline-ish.
     let _ = std::fs::copy(unit.join("../Cargo.lock"), root.join("Cargo.lock"));

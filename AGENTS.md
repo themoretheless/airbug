@@ -135,7 +135,7 @@ cargo airbug test --junit junit.xml -- --workspace --exclude airbug-mon   # anyt
   and a self-contained `index.html`. `report.json` is `airbug.test-report/1`.
 - The runner sets `AIRBUG_REPORT_DIR`, so `airbug_test::report` steps (`step`, `step_async`),
   TestOps taxonomy (`#[airbug_test::test(epic = ..., feature = ..., story = ..., severity = ..., owner = ...)]`),
-  comparisons and attachments land on the right test (`unit/src/report.rs`), and defects are
+  comparisons and attachments land on the right test (`test/src/report.rs`), and defects are
   automatically classified (`product_bug`, `test_bug`, `infrastructure`, `flaky`, `quarantined`).
 - Exit code: 0 all passed, cargo's code otherwise, 130 on Ctrl+C. `--out DIR` writes the
   run somewhere else (CI uses `target/airbug-report`); `--junit FILE` exports JUnit XML;

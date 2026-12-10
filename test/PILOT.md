@@ -2,8 +2,8 @@
 
 ## Scope
 
-This pilot exercises a separate domain crate (`unit/checkout-domain`, package
-`airbug-checkout-domain`) end-to-end against `airbug`. No external payment provider,
+This pilot exercises a separate domain crate (`test/checkout-domain`, package
+`airbug-checkout-domain`) end-to-end against `airbug-test`. No external payment provider,
 database, or broker is contacted.
 
 `airbug-checkout-domain` uses ordinary traits, structs, and `Result`. Optional
@@ -16,7 +16,7 @@ associated-type traits (`#[airbug_test::mock]`), `CallSequence` admission order,
 `Prop::for_all_shrunk`, `Snapshots` (`UpdateMode::InlineSource` and JSON), and `SoftAssert`.
 
 Inside the monorepo, [dash/hub/tests/unit_service_adoption.rs](../dash/hub/tests/unit_service_adoption.rs)
-applies `airbug` (`macros` + `json`) to the real `airbug-hub` service (`HubApp`,
+applies `airbug-test` (`macros` + `json`) to the real `airbug-hub` service (`HubApp`,
 `IssueStore`, `SymbolStore`, `StreamHub`, `EventEnvelope`).
 
 ## Scenarios checked

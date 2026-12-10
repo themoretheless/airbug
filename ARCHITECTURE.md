@@ -1,6 +1,6 @@
 # Airbug architecture
 
-Local developer toolkit (not hosted SaaS). Domains live in folders; packages are `airbug` or `airbug-<role>`.
+Local developer toolkit (not hosted SaaS). Domains live in folders; packages are `airbug-<role>` (plus `cargo-airbug` and `cargo-airbug-bench` for the cargo subcommands).
 
 ## Composition roots
 

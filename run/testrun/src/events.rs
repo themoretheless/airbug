@@ -1,6 +1,6 @@
 //! Fold `airbug_test::report` events (`events/events.jsonl`) into the tests of a report.
 //!
-//! Every event carries `pid`, `bin` and `test` (see `unit/src/report.rs`). Step ids are unique
+//! Every event carries `pid`, `bin` and `test` (see `test/src/report.rs`). Step ids are unique
 //! per process, so nodes are keyed by `(pid, id)`; `bin` maps to the suite through cargo's
 //! `Running` line and `test` is the libtest thread name.
 use super::{

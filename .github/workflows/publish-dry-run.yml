@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'unit/**'
+      - 'test/**'
       - 'bench/**'
       - 'run/**'
       - 'err/**'
@@ -72,6 +72,6 @@ jobs:
       - name: Validate package file lists for dependent crates
         run: |
           set -euo pipefail
-          for pkg in airbug airbug-bench cargo-airbug-bench airbug-dashboard; do
+          for pkg in airbug-test airbug-bench cargo-airbug-bench airbug-dashboard; do
             cargo package --list -p "$pkg"
           done

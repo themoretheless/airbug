@@ -6,7 +6,7 @@ Rust toolkit split by job. One naming rule:
 
 | Domain folder | Packages |
 |---------------|----------|
-| `unit/` | `airbug-test`, `airbug-macros`, `airbug-containers`, `airbug-checkout-domain` |
+| `test/` | `airbug-test`, `airbug-macros`, `airbug-containers`, `airbug-checkout-domain` |
 | `bench/` | `airbug-bench`, `airbug-bench-macros`, `cargo-airbug-bench` |
 | `mon/` | `airbug-mon` |
 | `otel/` | `airbug-otel` |
@@ -16,7 +16,7 @@ Rust toolkit split by job. One naming rule:
 | `run/` | `airbug-run` (run format + store shared by runners and the hub), `airbug-testrun` (the test runner behind `cargo airbug test`) |
 
 ```text
-unit/                      # package: airbug-test (Allure/ReportPortal-style TestOps, #[airbug_test::test], async steps)
+test/                      # package: airbug-test (Allure/ReportPortal-style TestOps, #[airbug_test::test], async steps)
   macros/                  # airbug-macros (#[airbug_test::test(...)], #[test_case], #[test_matrix])
   containers/              # airbug-containers
   checkout-domain/         # airbug-checkout-domain
@@ -85,5 +85,5 @@ cargo run -p airbug-otel --example full_stack           # emit traces + metrics 
 
 ## License
 
-- Root + `airbug*` unit/mon/otel/err/dash: MIT (see [LICENSE](LICENSE))
+- Root + `airbug*` test/mon/otel/err/dash: MIT (see [LICENSE](LICENSE))
 - `airbug-bench*`: MIT OR Apache-2.0
