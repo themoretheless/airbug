@@ -272,7 +272,6 @@ dependencies = [
  "egui_plot",
  "notify-rust",
  "rusqlite",
- "serde",
  "serde_json",
  "sysinfo",
  "tracing",
