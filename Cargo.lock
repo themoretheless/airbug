@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-bench"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "airbug",
  "airbug-bench-macros",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-bench-macros"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "proc-macro-crate",
  "quote",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-dashboard"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "airbug-err",
  "airbug-otel",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "airbug-hub"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "airbug",
  "airbug-bench",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-airbug-bench"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "airbug-bench",
  "airbug-run",
