@@ -6,6 +6,7 @@ on:
   push:
     tags:
       - 'airbug-v*'
+      - 'airbug-test-v*'
       - 'airbug-bench-v*'
       - 'airbug-err-v*'
       - 'airbug-otel-v*'
